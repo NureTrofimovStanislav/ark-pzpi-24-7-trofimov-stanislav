@@ -1,0 +1,394 @@
+﻿Харківський національний університет радіоелектроніки
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+     
+ЗВІТ
+до практичного заняття №2
+з дисципліни «Аналіз та рефакторинг коду»
+на тему «Методи рефакторингу коду програмного забезпечення»
+     
+Виконав
+студент групи ПЗПІ-24-7
+Трофімов Станіслав
+
+Перевірив
+ст. викладач катедри ПІ
+Сокорчук Ігор Петрович
+Харків 2026
+     1 ІСТОРІЯ ЗМІН
+Таблиця 1.1 – Історія змін звіту
+№ДатаВерсіяОпис128.10.20261.0Створено завершений звіт із трьома прикладами, результатами перевірок і додатками.215.12.20261.1Актуалізовано звіт, додано посилання на відеозапис, хронологічний опис та опублікований програмний код.     
+2 ЗАВДАННЯ ТА МЕТА
+     Мета роботи — опанувати три методи рефакторингу першого видання книги Мартіна Фаулера та застосувати їх до невеликого C#-застосунку зі збереженням зовнішньої поведінки.
+     Завдання: пояснити проблему й передумови кожного методу, навести код до та після перетворення, обґрунтувати покращення й перевірити результати. Обрано рівно три методи: Replace Temp with Query, Split Temporary Variable і Remove Control Flag [1].
+     Для демонстрації методів рефакторингу підготовлено навчальний проєкт обліку бібліотечних позик мовою C#, створений спеціально для цього практичного заняття.
+     Матеріали роботи включають вихідний програмний код, автоматизовані перевірки поведінки програми, презентацію з 12 слайдів, відеозапис доповіді та звіт. Програмний код опубліковано в репозиторії GitHub, а відеозапис доповіді розміщено на YouTube.
+     
+     3 ОПИС ВИКОНАНОЇ РОБОТИ
+     3.1 Демонстраційна програма
+     Реєстр LoanRegister зберігає відкриті позики в List<Loan> та додає записи методом Add. Loan містить номер позики Id, назву книги BookTitle, дату видачі BorrowedOn і заплановану дату повернення DueOn. Властивості доступні лише для читання після конструктора. Пошук виконується за номером позики, а не за назвою книги.
+     Система навмисно невелика. Зберігання виконується лише в пам’яті. Консольний запуск створює два записи, виводить опис і штраф до та після рефакторингу, демонструє успішний і невдалий пошук. Повернення книг і погашення штрафів не моделюються: усі записи вважаються відкритими.
+     Дата перевірки asOf є явним аргументом. Обчислення використовують DateOnly.DayNumber, тому враховують календарні дні без часу доби й часових поясів [5]. Для сум використано decimal, який придатний для десяткових грошових розрахунків [6]. Ставка та обмеження є умовними правилами цього прикладу, а не нормативами реальної бібліотеки.
+Таблиця 3.1 – Правила бібліотечного прикладу
+ПравилоЗначенняДенна ставка2,50 грн за кожен день після DueOnНижня межа0 днів прострочення і 0 грн до строку або в день поверненняВерхня межа100 грн, починаючи із 40 днів простроченняПошукПерший збіг за Id або null, якщо запис відсутнійКоректність данихId > 0; непорожня назва; DueOn не раніше BorrowedOn; без повторення Id у реєстрі     
+     Дата asOf може бути ранішою за BorrowedOn: це дозволений запит, який повертає нульове прострочення та нульовий штраф. Тривалість позики все одно визначається між BorrowedOn і DueOn. Позику з однаковими датами видачі й повернення дозволено.
+     3.2 Видання книги та межі рефакторингу
+     Офіційний зміст першого видання підтверджує сторінки 120, 128 і 245 для вибраних методів [1; 2]. Номери 81, 87 та 161 у постановці завдання стосуються нумерації перекладу 2003 року. У цьому звіті посилання на сторінки без іншого уточнення належать англомовному оригіналу 1999 року.
+     У таблиці змін другого видання Replace Temp with Query зберіг назву, Split Temporary Variable замінено на Split Variable, а Remove Control Flag зіставлено з Replace Control Flag with Break, позначеним як матеріал вебвидання [3]. Сучасний каталог використано лише для зіставлення назв [4]. Обрані три методи та використання return у пошуку відповідають постановці першого видання.
+     Зовнішнім контрактом у роботі є сума штрафу, точний рядок опису, посилання на перший знайдений об’єкт або null, тип винятку та його ParamName. Передумови: записи незмінні під час обчислення, список не змінюється паралельно та не містить null-елементів. Це звичайний послідовний консольний приклад.
+     3.3 Replace Temp with Query
+     Проблема. У CalculateFine змінна fine отримує обчислену суму до обмеження. Її назва не розрізняє початкову суму та остаточний штраф, а вираз має лише локальне представлення. Метод Replace Temp with Query переносить таке обчислення в запит і замінює використання тимчасової змінної викликом [1, с. 120].
+Код до рефакторингу – Before/LoanOperations.cs
+ 1  public static decimal CalculateFine(Loan loan, DateOnly asOf)
+ 2  {
+ 3      ArgumentNullException.ThrowIfNull(loan);
+ 4      decimal fine = Math.Max(0, asOf.DayNumber - loan.DueOn.DayNumber) * DailyFine;
+ 5      return Math.Min(fine, MaximumFine);
+ 6  }
+     
+     Передумови. fine має одне присвоєння. Формула читає незмінну DueOn, аргумент asOf і константу DailyFine; не змінює позики та не звертається до годинника чи зовнішніх ресурсів. Вона дає той самий результат для тих самих аргументів. Тому обчислення можна перенести без зміни стану.
+     Механізм. Перевірено присвоєння та використання fine. Праву частину присвоєння перенесено до приватного UncappedFine. Використання fine в Math.Min замінено викликом цього запиту, після чого локальну змінну видалено. Параметри передано явно. Після зміни повторено перевірки.
+Код після рефакторингу – After/LoanOperations.cs
+ 1  public static decimal CalculateFine(Loan loan, DateOnly asOf)
+ 2  {
+ 3      ArgumentNullException.ThrowIfNull(loan);
+ 4      return Math.Min(UncappedFine(loan, asOf), MaximumFine);
+ 5  }
+ 6  
+ 7  private static decimal UncappedFine(Loan loan, DateOnly asOf)
+ 8  {
+ 9      return Math.Max(0, asOf.DayNumber - loan.DueOn.DayNumber) * DailyFine;
+10  }
+     
+     Результат. Ім’я UncappedFine точно позначає суму до ліміту, а CalculateFine застосовує верхню межу. Перевірка null, ставка, нижня та верхня межі збережені. Прийом складається з виділення обчислення та повного усунення тимчасової змінної. Це один із трьох обраних методів, а не окрема демонстрація четвертого.
+     Обмеження. Не кожна тимчасова змінна зайва. Для дорогого запиту, читання змінюваного стану або потрібного знімка попереднього значення заміна може бути недоречною. Тут запит дешевий і виконується один раз. Прискорення не заявляється.
+     3.4 Split Temporary Variable
+     Проблема. У DescribePeriod змінна days спочатку означає планову тривалість позики, а після другого присвоєння – прострочення. Обидва значення є кількістю днів, але відповідають різним питанням. Читач має відстежувати момент зміни змісту змінної. Split Temporary Variable надає цим ролям окремі змінні [1, с. 128].
+Код до рефакторингу – Before/LoanOperations.cs
+ 1  public static string DescribePeriod(Loan loan, DateOnly asOf)
+ 2  {
+ 3      ArgumentNullException.ThrowIfNull(loan);
+ 4      int days = loan.DueOn.DayNumber - loan.BorrowedOn.DayNumber;
+ 5      string period = $"Строк позики: {days} дн.";
+ 6      days = Math.Max(0, asOf.DayNumber - loan.DueOn.DayNumber);
+ 7      return $"{period} Прострочення: {days} дн.";
+ 8  }
+     
+     Передумови. Друге присвоєння не уточнює попереднє значення й не накопичує суму. Це нове незалежне обчислення. Перше значення використано лише під час формування period, а друге – в остаточному описі.
+     Механізм. Перше оголошення та його використання до другого присвоєння отримали ім’я loanDays. Друге присвоєння стало оголошенням overdueDays, а наступне використання посилається на нього. Порядок обчислень і формат рядка не змінено. Після кроку виконано перевірки.
+Код після рефакторингу – After/LoanOperations.cs
+ 1  public static string DescribePeriod(Loan loan, DateOnly asOf)
+ 2  {
+ 3      ArgumentNullException.ThrowIfNull(loan);
+ 4      int loanDays = loan.DueOn.DayNumber - loan.BorrowedOn.DayNumber;
+ 5      string period = $"Строк позики: {loanDays} дн.";
+ 6      int overdueDays = Math.Max(0, asOf.DayNumber - loan.DueOn.DayNumber);
+ 7      return $"{period} Прострочення: {overdueDays} дн.";
+ 8  }
+     
+     Результат. У кожної змінної одне призначення та одне присвоєння. Для строку 14 днів і прострочення 3 дні обидва методи повертають «Строк позики: 14 дн. Прострочення: 3 дн.». На відміну від звичайного перейменування, тут одна змінна стала двома.
+     Обмеження. Лічильник циклу або накопичувач не потрібно розділяти лише через повторні присвоєння: вони можуть увесь час виконувати одну роль. Мета цього методу – усунути кілька незалежних призначень однієї тимчасової змінної.
+     3.5 Remove Control Flag
+     Проблема. У FindById змінна found керує зупиненням циклу, а result зберігає знайдений запис. Після першого збігу встановлюється прапорець, наступна перевірка умови завершує цикл, і метод повертає result. Remove Control Flag прибирає таке опосередковане керування потоком [1, с. 245].
+Код до рефакторингу – Before/LoanOperations.cs
+ 1  public static Loan? FindById(IReadOnlyList<Loan> loans, int id)
+ 2  {
+ 3      ArgumentNullException.ThrowIfNull(loans);
+ 4      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
+ 5      Loan? result = null;
+ 6      bool found = false;
+ 7      for (int i = 0; i < loans.Count && !found; i++)
+ 8      {
+ 9          if (loans[i].Id == id)
+10          {
+11              result = loans[i];
+12              found = true;
+13          }
+14      }
+15  
+16      return result;
+17  }
+     
+     Передумови. Після циклу немає обов’язкових дій із даними, журналювання чи іншого завершального оброблення, яке ранній вихід міг би пропустити. Умова loans[i].Id == id означає, що відповідь уже відома. Потрібно зберегти повернення першого збігу.
+     Механізм. Присвоєння result і found в успішній гілці замінено return loans[i]. Із заголовка циклу прибрано перевірку !found, а оголошення found та result видалено. Наприкінці залишено return null. Перевірки аргументів збережено перед циклом у тому самому порядку.
+Код після рефакторингу – After/LoanOperations.cs
+ 1  public static Loan? FindById(IReadOnlyList<Loan> loans, int id)
+ 2  {
+ 3      ArgumentNullException.ThrowIfNull(loans);
+ 4      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
+ 5      for (int i = 0; i < loans.Count; i++)
+ 6      {
+ 7          if (loans[i].Id == id)
+ 8          {
+ 9              return loans[i];
+10          }
+11      }
+12  
+13      return null;
+14  }
+     
+     Результат. Намір «знайшов – повернув» виражено без допоміжного прапорця. Повертається те саме посилання на Loan. Відсутність запису дає null. Якщо і список null, і id некоректний, першою залишається ArgumentNullException для loans.
+     Обмеження. return завершує весь метод, а break – тільки найближчий цикл. Тут return доречний через єдину задачу методу. Заміна прапорця без перевірки дій після циклу могла б змінити поведінку. Пошук до й після залишається лінійним.
+     3.6 Перевірки правильності та поведінки
+     У Verification/BehaviorChecks.cs реалізовано консольні перевірки без сторонніх пакетів. Варіанти складаються з делегатів реальних методів Before і After. Етап 0 містить лише Before; етап 1 змінює розрахунок штрафу; етап 2 додає новий опис строку; етап 3 додає пошук без прапорця. Так перевіряється кожен рефакторинг без дублювання чотирьох повних програм.
+Таблиця 3.2 – Склад проміжних етапів
+ЕтапШтрафОпис строкуПошук0BeforeBeforeBefore1AfterBeforeBefore2AfterAfterBefore3AfterAfterAfter     
+     Незалежні очікування потрібні, оскільки порівняння двох реалізацій саме по собі не виявить однакову помилку в обох. Наведені нижче суми задаються явно в тестах, а не обчислюються другою копією тієї самої формули.
+Таблиця 3.3 – Незалежні очікування для штрафу
+Дні після DueOnОчікуваний штраф, грнЩо перевірено−30, −10,00Рання дата00,00День повернення12,50Початок прострочення37,50Звичайний приклад1025,00Лінійна ділянка3997,50Перед верхньою межею40100,00Досягнення межі41, 400100,00Обмеження суми     
+     Кожен із чотирьох етапів проходить 30 незалежних перевірок: 13 для штрафу, 5 для опису, 6 для пошуку та 6 для некоректних аргументів. Додаткові 11 перевірок охоплюють конструктор Loan і реєстрацію. Разом виконано 131 перевірку. Для дат додано DateOnly.MinValue, DateOnly.MaxValue, високосний лютий і нульову тривалість позики.
+     Для кожної з трьох пар сусідніх етапів 4 тривалості та 11 зсувів дат дають по 88 порівнянь штрафу й опису. Ще 10 перевіряють пошук і винятки. Разом 98 порівнянь на перехід, тобто 294. Для пошуку порівнюється посилання на об’єкт, для винятків – точний тип і ParamName. Перший збіг при повторених номерах окремо перевірено незалежним очікуванням.
+     Межі перевірки: сценарії послідовні, без паралельних змін списку та null усередині списку. Не вимірювалися швидкодія й покриття рядків. Кількість перевірок означає кількість тверджень у власному запускному наборі, а не кількість тестів xUnit або NUnit.
+     3.7 Фактичні результати та запуск
+     Перевірки виконано 28.10.2026 у Windows із .NET SDK 10.0.401. Проєкт націлено на net10.0. Фінальне складання Release завершилося з 0 помилок і 0 попереджень. Перевірки повернули код завершення 0, незалежних перевірок – 131, порівнянь – 294, помилок – 0. Протокол міститься в src/Verification/RESULTS.md.
+     Команди нижче виконуються з директорії Pract2/ark-pzpi-24-7-trofimov-stanislav-pract2. --check запускає власні консольні твердження. Звичайний dotnet test не є командою запуску цього набору.
+Команди складання та запуску
+ 1  dotnet build src/LibraryLoans.csproj -c Release
+ 2  dotnet run --project src/LibraryLoans.csproj -c Release --no-build
+ 3  dotnet run --project src/LibraryLoans.csproj -c Release --no-build -- --check
+     
+     Демонстраційний запуск для 18.10.2026 показав штраф 7,50 грн за «Кобзар» до й після зміни та 0,00 грн за «Лісову пісню». Пошук #1 повернув «Кобзар», а пошук #99 повідомив «не знайдено». Станом на цю дату перша позика має 14 днів строку та 3 дні прострочення.
+     За результатами виконаної роботи підготовлено презентацію з 12 слайдів та записано доповідь українською мовою тривалістю 8 хв 49 с. Відеозапис опубліковано на YouTube. Слайди презентації наведено в додатку Б, а посилання на програмний код та його фрагменти наведено в додатку В.
+     ВИСНОВКИ
+     Застосовано рівно три методи першого видання книги Фаулера до одного невеликого C#-застосунку. Replace Temp with Query замінив fine запитом UncappedFine. Split Temporary Variable розділив days на loanDays і overdueDays. Remove Control Flag замінив прапорець found прямим поверненням знайденого запису.
+     Кожна зміна вирішує окрему проблему: локальне представлення обчислення, повторне використання змінної для різних значень та опосередковане завершення пошуку. При цьому правила нарахування штрафів і контракт відкритих методів збережено на перевірених випадках.
+     Фактичні перевірки дали 131 успішне незалежне твердження та 294 порівняння сусідніх етапів без розбіжностей. Ці результати підкріплюють висновок про збереження поведінки у визначеному обсязі тестування. Вимірювання продуктивності не проводилося.
+     За результатами практичного заняття підготовлено презентацію, записано та опубліковано відеодоповідь, оформлено звіт і розміщено програмний код у репозиторії GitHub. Розглянуті методи демонструють можливість покращення внутрішньої структури програмного забезпечення без зміни його зовнішньої поведінки у межах перевірених сценаріїв.
+     
+     ВИКОРИСТАНІ ДЖЕРЕЛА
+1. Fowler M. Refactoring: Improving the Design of Existing Code. 1st ed. Reading, MA : Addison-Wesley, 1999. 464 p. ISBN 978-0-201-48567-7.
+2. Refactoring: Improving the Design of Existing Code : sample pages. Pearson. URL: https://ptgmedia.pearsoncmg.com/images/9780201485677/samplepages/0201485672.pdf (дата звернення: 28.10.2026).
+3. Fowler M. Changes for the 2nd Edition of Refactoring. 05.09.2018. URL: https://martinfowler.com/articles/refactoring-2nd-changes.html (дата звернення: 28.10.2026).
+4. Fowler M. Catalog of Refactorings. URL: https://refactoring.com/catalog/ (дата звернення: 28.10.2026).
+5. Microsoft. How to use DateOnly and TimeOnly. URL: https://learn.microsoft.com/en-us/dotnet/standard/datetime/how-to-use-dateonly-timeonly (дата звернення: 28.10.2026).
+6. Microsoft. Floating-point numeric types. C# reference. URL: https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/floating-point-numeric-types (дата звернення: 28.10.2026).
+7. ДСТУ 3008:2015. Інформація та документація. Звіти у сфері науки і техніки. Структура та правила оформлювання. Київ : ДП «УкрНДНЦ», 2016.
+8. ДСТУ 8302:2015. Інформація та документація. Бібліографічне посилання. Загальні положення та правила складання. Київ : ДП «УкрНДНЦ», 2016.
+     ДОДАТОК А
+     Відеозапис
+     Відеозапис доповіді: https://youtu.be/GD0hABOwURs
+     Тривалість відеозапису: 8 хв 49 с.
+     
+     Хронологічний опис відеозапису:
+     00:00 – Вступ. Рефакторинг і план роботи.
+     01:16 – Бібліотечні позики.
+     02:06 – Replace Temp with Query.
+     03:30 – Split Temporary Variable.
+     05:02 – Remove Control Flag.
+     06:35 – Перевірка кожного кроку.
+     07:39 – Висновки.
+     08:20 – Використані джерела.
+     
+     ДОДАТОК Б
+     Слайди презентації
+
+Рисунок Б.1 – Методи рефакторингу коду програмного забезпечення
+
+Рисунок Б.2 – Рефакторинг і план роботи
+     
+
+
+Рисунок Б.3 – Бібліотечні позики
+
+Рисунок Б.4 – Replace Temp with Query до
+     
+
+
+Рисунок Б.5 – Replace Temp with Query після
+
+Рисунок Б.6 – Split Temporary Variable до
+     
+
+
+Рисунок Б.7 – Split Temporary Variable після
+
+Рисунок Б.8 – Remove Control Flag до
+     
+
+
+Рисунок Б.9 – Remove Control Flag після
+
+Рисунок Б.10 – Перевірка кожного кроку
+     
+
+
+Рисунок Б.11 – Висновки
+
+Рисунок Б.12 – Використані джерела
+     ДОДАТОК В
+     Програмний код
+     GitHub репозиторій: https://github.com/NureTrofimovStanislav/ark-pzpi-24-7-trofimov-stanislav/blob/main/Pract2/ark-pzpi-24-7-trofimov-stanislav-pract2/src/Loan.cs
+     Наведено реальні файли та фрагменти з комплекту Pract2/src. Нумерація рядків додається лише для звіту. Повний набір перевірок доступний у Verification/BehaviorChecks.cs.
+     В.1 Дані позики
+src/Loan.cs
+ 1  namespace LibraryLoans;
+ 2  
+ 3  // Незмінні дані відкритої позики. Ідентифікатор належить позиці, а не книзі.
+ 4  public sealed class Loan
+ 5  {
+ 6      public Loan(int id, string bookTitle, DateOnly borrowedOn, DateOnly dueOn)
+ 7      {
+ 8          ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
+ 9          ArgumentException.ThrowIfNullOrWhiteSpace(bookTitle);
+10          if (dueOn < borrowedOn)
+11          {
+12              throw new ArgumentException("Дата повернення передує даті видачі.", nameof(dueOn));
+13          }
+14  
+15          Id = id;
+16          BookTitle = bookTitle;
+17          BorrowedOn = borrowedOn;
+18          DueOn = dueOn;
+19      }
+20  
+21      public int Id { get; }
+22      public string BookTitle { get; }
+23      public DateOnly BorrowedOn { get; }
+24      public DateOnly DueOn { get; }
+25  }
+     
+     В.2 Реєстрація позик
+	GitHub репозиторій: https://github.com/NureTrofimovStanislav/ark-pzpi-24-7-trofimov-stanislav/blob/main/Pract2/ark-pzpi-24-7-trofimov-stanislav-pract2/src/LoanRegister.cs
+src/LoanRegister.cs
+ 1  namespace LibraryLoans;
+ 2  
+ 3  public sealed class LoanRegister
+ 4  {
+ 5      private readonly List<Loan> _loans = [];
+ 6  
+ 7      public IReadOnlyList<Loan> Loans => _loans.AsReadOnly();
+ 8  
+ 9      public void Add(Loan loan)
+10      {
+11          ArgumentNullException.ThrowIfNull(loan);
+12          foreach (Loan existing in _loans)
+13          {
+14              if (existing.Id == loan.Id)
+15              {
+16                  throw new ArgumentException("Ідентифікатор позики вже існує.", nameof(loan));
+17              }
+18          }
+19  
+20          _loans.Add(loan);
+21      }
+22  }
+     
+     В.3 Початкова реалізація
+     GitHub репозиторій: https://github.com/NureTrofimovStanislav/ark-pzpi-24-7-trofimov-stanislav/blob/main/Pract2/ark-pzpi-24-7-trofimov-stanislav-pract2/src/Before/LoanOperations.cs
+src/Before/LoanOperations.cs
+ 1  namespace LibraryLoans.Before;
+ 2  
+ 3  public static class LoanOperations
+ 4  {
+ 5      private const decimal DailyFine = 2.50m;
+ 6      private const decimal MaximumFine = 100m;
+ 7  
+ 8      public static decimal CalculateFine(Loan loan, DateOnly asOf)
+ 9      {
+10          ArgumentNullException.ThrowIfNull(loan);
+11          decimal fine = Math.Max(0, asOf.DayNumber - loan.DueOn.DayNumber) * DailyFine;
+12          return Math.Min(fine, MaximumFine);
+13      }
+14  
+15      public static string DescribePeriod(Loan loan, DateOnly asOf)
+16      {
+17          ArgumentNullException.ThrowIfNull(loan);
+18          int days = loan.DueOn.DayNumber - loan.BorrowedOn.DayNumber;
+19          string period = $"Строк позики: {days} дн.";
+20          days = Math.Max(0, asOf.DayNumber - loan.DueOn.DayNumber);
+21          return $"{period} Прострочення: {days} дн.";
+22      }
+23  
+24      public static Loan? FindById(IReadOnlyList<Loan> loans, int id)
+25      {
+26          ArgumentNullException.ThrowIfNull(loans);
+27          ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
+28          Loan? result = null;
+29          bool found = false;
+30          for (int i = 0; i < loans.Count && !found; i++)
+31          {
+32              if (loans[i].Id == id)
+33              {
+34                  result = loans[i];
+35                  found = true;
+36              }
+37          }
+38  
+39          return result;
+40      }
+41  }
+     
+     В.4 Покращена реалізація
+     GitHub репозиторій: https://github.com/NureTrofimovStanislav/ark-pzpi-24-7-trofimov-stanislav/blob/main/Pract2/ark-pzpi-24-7-trofimov-stanislav-pract2/src/After/LoanOperations.cs
+src/After/LoanOperations.cs
+ 1  namespace LibraryLoans.After;
+ 2  
+ 3  public static class LoanOperations
+ 4  {
+ 5      private const decimal DailyFine = 2.50m;
+ 6      private const decimal MaximumFine = 100m;
+ 7  
+ 8      public static decimal CalculateFine(Loan loan, DateOnly asOf)
+ 9      {
+10          ArgumentNullException.ThrowIfNull(loan);
+11          return Math.Min(UncappedFine(loan, asOf), MaximumFine);
+12      }
+13  
+14      private static decimal UncappedFine(Loan loan, DateOnly asOf)
+15      {
+16          return Math.Max(0, asOf.DayNumber - loan.DueOn.DayNumber) * DailyFine;
+17      }
+18  
+19      public static string DescribePeriod(Loan loan, DateOnly asOf)
+20      {
+21          ArgumentNullException.ThrowIfNull(loan);
+22          int loanDays = loan.DueOn.DayNumber - loan.BorrowedOn.DayNumber;
+23          string period = $"Строк позики: {loanDays} дн.";
+24          int overdueDays = Math.Max(0, asOf.DayNumber - loan.DueOn.DayNumber);
+25          return $"{period} Прострочення: {overdueDays} дн.";
+26      }
+27  
+28      public static Loan? FindById(IReadOnlyList<Loan> loans, int id)
+29      {
+30          ArgumentNullException.ThrowIfNull(loans);
+31          ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
+32          for (int i = 0; i < loans.Count; i++)
+33          {
+34              if (loans[i].Id == id)
+35              {
+36                  return loans[i];
+37              }
+38          }
+39  
+40          return null;
+41      }
+42  }
+     
+     В.5 Перевірка проміжних етапів
+     GitHub репозиторій: https://github.com/NureTrofimovStanislav/ark-pzpi-24-7-trofimov-stanislav/blob/main/Pract2/ark-pzpi-24-7-trofimov-stanislav-pract2/src/Verification/BehaviorChecks.cs
+Фрагмент src/Verification/BehaviorChecks.cs – чотири набори методів
+ 1      private static readonly Variant[] Variants =
+ 2      [
+ 3          new("0 Before", BeforeOps.CalculateFine, BeforeOps.DescribePeriod, BeforeOps.FindById),
+ 4          new("1 Replace Temp with Query", AfterOps.CalculateFine, BeforeOps.DescribePeriod, BeforeOps.FindById),
+ 5          new("2 Split Temporary Variable", AfterOps.CalculateFine, AfterOps.DescribePeriod, BeforeOps.FindById),
+ 6          new("3 Remove Control Flag", AfterOps.CalculateFine, AfterOps.DescribePeriod, AfterOps.FindById)
+ 7      ];
+     
+     Тип Variant зберігає назву етапу та три делегати: Fine, Period і Find. Кожен набір викликає ті самі скомпільовані методи, які показано в основному тексті. Зміни вводяться послідовно, по одному методу.
+     В.6 Файл проєкту
+     GitHub репозиторій: https://github.com/NureTrofimovStanislav/ark-pzpi-24-7-trofimov-stanislav/blob/main/Pract2/ark-pzpi-24-7-trofimov-stanislav-pract2/src/LibraryLoans.csproj
+src/LibraryLoans.csproj
+ 1  <Project Sdk="Microsoft.NET.Sdk">
+ 2    <PropertyGroup>
+ 3      <OutputType>Exe</OutputType>
+ 4      <TargetFramework>net10.0</TargetFramework>
+ 5      <ImplicitUsings>enable</ImplicitUsings>
+ 6      <Nullable>enable</Nullable>
+ 7      <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+ 8      <AnalysisLevel>latest</AnalysisLevel>
+ 9    </PropertyGroup>
+10  </Project>
+     
+2
+     
