@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "OrderPricing": {
+      "commandName": "Project",
+      "commandLineArgs": "--self-test"
+    }
+  }
+}
