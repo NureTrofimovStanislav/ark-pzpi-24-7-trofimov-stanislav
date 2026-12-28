@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+**/.vs/
+**/TestResults/
+**/__pycache__/
+**/*.db
+**/*.db-*
+**/*.bak
+**/*.sqlite*
+.git/
+.env
+.env.*
+!.env.example
+docs/
+tests/

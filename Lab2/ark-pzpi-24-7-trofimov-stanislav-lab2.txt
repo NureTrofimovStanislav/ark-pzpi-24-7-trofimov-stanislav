@@ -1,0 +1,424 @@
+﻿Харківський національний університет радіоелектроніки
+Факультет комп’ютерних наук
+Кафедра програмної інженерії
+ЗВІТ
+до лабораторної роботи №2
+з дисципліни «Аналіз та рефакторинг коду програмного забезпечення»
+на тему «Розробка бази даних для серверної частини програмної системи та прикладного програмного інтерфейсу (API)»
+Програмна система контролю готовності мобільних станцій моніторингу
+Виконав
+студент групи ПЗПІ-24-7
+Трофімов Станіслав
+Перевірив
+асистент кафедри програмної інженерії
+Лапшин Дмитро Юрійович
+Харків 2026
+     
+
+1 ІСТОРІЯ ЗМІН
+Таблиця 1.1 – Історія підготовки звіту
+№ДатаВерсіяОпис змін128.12.20261.0Підготовлено звіт про будову серверної частини, модель даних, фізичну схему та REST API.2 ЗАВДАННЯ
+2.1 Формулювання завдання
+     Розробити будову серверної системи, діаграму прецедентів, концептуальну модель даних та фізичну структуру бази даних. Реалізувати доступ до даних і прикладний програмний інтерфейс для взаємодії з клієнтами, документувати API та перевірити функціональність. Індивідуальна тема №10 передбачає облік стану корпусу, живлення й комплектності цивільних переносних сенсорних станцій перед виїздом [1, 2].
+2.2 Мета роботи
+     Оволодіти методами проєктування реляційної бази даних і серверного API, зокрема проєктуванням UML та ER, нормалізацією, налаштуванням ORM, забезпеченням цілісності даних, документуванням HTTP-контрактів та перевіркою взаємодії компонентів.
+2.3 Матеріали та межі виконання
+     Предметом роботи є серверна частина MonitoringStation, її модель EF Core, міграції SQLite, контракти REST API, правила доступу і перевірки даних. До складу прототипу також входить консольний IoT-клієнт на C#/.NET, який надсилає демонстраційні дані. Окремі веб- та Android-клієнти, фізичні датчики й генерація висновків за допомогою LLM не реалізовані. Детальний аналіз правил оцінки готовності належить до наступної лабораторної роботи.
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+3.1 Архітектура серверної частини
+     Рішення складається з проєктів Monitoring.Api, Monitoring.Data, Monitoring.IoT.Client та Monitoring.DemoSeeder. Monitoring.Api – ASP.NET Core Minimal API на .NET 10. У Program.cs реєструються сервіси доступу до БД, автентифікації та Swagger; групи маршрутів розподілені за функціональними ресурсами. У кожному ресурсі окремі файли визначають маршрути, DTO, обробники, валідацію та перетворення сутностей у відповіді. Це відокремлює транспортний контракт від структури сховища без додаткового шару репозиторіїв.
+     Monitoring.Data містить сутності, MonitoringDbContext та міграції. Обробники отримують контекст із контейнера залежностей, виконують LINQ-запити та викликають SaveChangesAsync. SQLite є вбудованою СКБД з файловим сховищем, не потребує окремого процесу сервера БД і придатна для локального навчального прототипу. EF Core надає типізовану модель зв’язків, трансляцію LINQ, відстеження змін і міграції [3, 4]. Для конкурентного запису застосовано транзакції та обробку конфліктів SQLite; масштабування на багато паралельних записувачів потребувало б додаткової перевірки.
+     Monitoring.IoT.Client через HttpClient передає JSON-події телеметрії. Клієнт використовує задані конфігурацією значення; має повторні спроби для тимчасових помилок. Monitoring.DemoSeeder готує демонстраційні дані окремо від HTTP-сервера. Конфігурація Docker Compose визначає контейнери API та клієнта і том для БД; локальне з’єднання за замовчуванням використовує HTTP.
+     Автентифікація виконується JWT Bearer з підписом HMAC SHA-256, контролем видавця, аудиторії й терміну дії. Після перевірки токена сервер читає користувача з БД та перевіряє активність і AuthenticationVersion. Пароль не входить до DTO відповіді. Предметні маршрути потребують авторизованого користувача, а дії запису розподілено між ролями. Swagger увімкнено в Development.
+3.2 UML-діаграма прецедентів
+     На рисунку А.1 наведено діаграму прецедентів серверної частини відповідно до UML [5]. Актори відображають ролі, а прецеденти – цілі взаємодії з сервером. Спільний актор «Користувач» означає будь-яку з трьох ролей; він не є четвертою роллю.
+Таблиця 3.1 – Рольові обмеження
+РольДоступAdministratorУсі предметні читання; створення станцій, типів, пристроїв, профілів; управління користувачами, аудит; дії Inspector та Operator.InspectorПредметні читання; зміна комплектності; створення та завершення огляду, додавання перевірок, реєстрація й закриття дефектів, створення і закриття призначень.OperatorПредметні читання; створення оцінки, рішення про допуск, надсилання телеметрії.IoT-клієнтPOST /api/telemetry/ із дійсним токеном Administrator або Operator. Не окрема серверна роль.3.3 Концептуальна модель даних
+     Логічна модель відокремлює поточний стан станції від історичних подій. Станція може мати багато записів комплектності, оглядів, дефектів, призначень, оцінок і рішень. Тип компонента є довідниковою сутністю; комплект станції утворює зв’язок багато-до-багатьох між станціями та типами з власними кількостями. Огляд має дочірні перевірки та склад компонентів на момент огляду. Дефект належить станції та може бути пов’язаний з конкретним оглядом і компонентом.
+     Пристрій може мати кілька профілів та часових призначень. Профіль містить вимірювальні можливості. Подія телеметрії пов’язує конкретний профіль і призначення одного пристрою, тому історичні відомості залишаються відтворюваними після зміни станції. Оцінка готовності має причини, зафіксовані кількості, зв’язки з дефектами і телеметрією; рішення належить оцінці та станції. Користувачі пов’язані з оглядами, повідомленнями про дефекти, їх закриттям, рішеннями й аудитом.
+     Логічну ER-модель розділено за функціональними групами (рисунки А.2–А.5). Кожен іменований прямокутник – сутність із предметними атрибутами; стрілка направлена до пов’язаної сутності, праворуч повторено її назву як посилання. Кратність 0..* біля залежної сутності означає, що один запис батьківської сутності може мати багато або не мати залежних записів; 1 або 0..1 біля батьківської означає обов’язковий або необов’язковий зв’язок. Складені ідентифікатори проміжних сутностей мають предметний зміст.
+3.4 Фізична структура бази даних
+     Модель зберігається у SQLite. Фізичну схему визначено за результатом застосування п’яти міграцій: InitialSchema, AssignmentIntervals, TelemetryProvenance, UserAuthenticationVersion та ReadinessEvidence. Перевірено SQLite-метадані сформованої тестової БД. Схема містить 20 предметних таблиць, дві службові таблиці EF Core і sqlite_sequence, разом 23 таблиці. У додатку Б подано всі колонки, типи, первинні й зовнішні ключі, ознаки NOT NULL, значення за замовчуванням, унікальні обмеження та CHECK; окремі аркуші є частинами однієї схеми.
+     Тип INTEGER зберігає ідентифікатори, кількості та булеві ознаки, REAL – числові вимірювання, TEXT – рядки й часові значення. SQLite не має окремого типу DateTime; для часових інтервалів призначень і телеметрії міграції контролюють канонічне текстове представлення. NULL дозволяється для необов’язкових атрибутів і зв’язків, наприклад місця, часу закриття, необов’язкового огляду дефекту та відсутнього вимірювання. Усі фактичні зовнішні ключі предметних таблиць мають ON DELETE RESTRICT. Складені FK гарантують відповідність станції або пристрою, а не лише існування окремого ID [6].
+     Обмеження CHECK і тригери реалізуються на рівні БД, тоді як словник ролей, статусів огляду, формат коду та частина перевірок довжини задаються валідаторами API. Нижче наведено точні перевірки.
+Таблиця 3.2 – Обмеження CHECK у фізичній схемі
+Таблиця й назва обмеженняВираз SQLiteAssessmentComponents
+CK_AssessmentComponent_QuantitiesRequiredQuantity >= 0 AND ActualQuantity >= 0Assignments
+CK_Assignment_IntervalEndedAtUtc IS NULL OR EndedAtUtc > StartedAtUtcComponentTypes
+CK_ComponentType_CodeNamelength(trim(Code)) > 0 AND length(trim(Name)) > 0Defects
+CK_Defect_Closurelength(trim(Description)) > 0 AND ((ClosedAtUtc IS NULL AND ClosureReason IS NULL AND ClosedById IS NULL) OR (ClosedAtUtc IS NOT NULL AND ClosedAtUtc >= ReportedAtUtc AND ClosureReason IS NOT NULL AND length(trim(ClosureReason)) > 0 AND ClosedById IS NOT NULL))DeviceCapabilities
+CK_Capability_Rangelength(trim(MeasurementKind)) > 0 AND length(trim(Unit)) > 0 AND (RangeMin IS NULL OR RangeMax IS NULL OR RangeMin <= RangeMax) AND (DeclaredAccuracy IS NULL OR DeclaredAccuracy >= 0)DeviceProfiles
+CK_Profile_VersionVersion > 0Devices
+CK_Device_CodeModellength(trim(Code)) > 0 AND length(trim(Model)) > 0InspectionComponents
+CK_InspectionComponent_QuantitiesRequiredQuantity >= 0 AND ActualQuantity >= 0StationComponents
+CK_StationComponent_QuantitiesRequiredQuantity >= 0 AND ActualQuantity >= 0Stations
+CK_Station_CodeNamelength(trim(Code)) > 0 AND length(trim(Name)) > 0Telemetry
+CK_Telemetry_Requiredlength(trim(EventId)) > 0 AND length(trim(QualityCode)) > 0Users
+CK_User_Fieldslength(trim(Login)) > 0 AND length(trim(PasswordHash)) > 0 AND length(trim(Role)) > 0     Унікальні індекси застосовано до кодів станцій, типів компонентів і пристроїв, логіна, пари DeviceId–Version профілю та пари DeviceId–EventId телеметрії. Частковий унікальний індекс UX_Assignments_OneOpen забороняє більш як одне відкрите призначення пристрою. Альтернативні складені унікальні ключі Id–StationId або Id–DeviceId потрібні для складених зовнішніх ключів. Неунікальні індекси підтримують читання за зовнішніми ключами, історіями та часом.
+Таблиця 3.3 – Основні групи тригерів
+ГрупаПризначенняAssignments_Validate_*Перевіряють канонічні дати, межі й неперетин інтервалів для пристрою.Assignment_Provenance_*, Assignment_NoReplaceНе дозволяють змінити контекст призначення з історичною телеметрією або звузити інтервал так, щоб вона опинилася за його межами.Profile_Immutable_*, Profile_NoReplace, Capability_Immutable_*Захищають профілі та можливості, використані в телеметрії.Station_History_*, Device_History_*Захищають історичні ідентифікатори від видалення, заміни та зміни ID.Telemetry_Validate_INSERT, Telemetry_NoReplace, Telemetry_Immutable_*Перевірка часових полів і належності до призначення та профілю, заборона дублікатів, оновлення і видалення.Evidence_*Оновлюють версію підстав готовності при відповідних змінах комплектності, оглядів, перевірок, дефектів та виведення станції.3.5 Нормалізація даних
+     Перша нормальна форма (1NF). У кожній предметній таблиці рядок має первинний ключ. Повторювані групи винесено в окремі відношення: види перевірок огляду, комплектність, вимірювальні можливості, причини оцінки. Текстові примітки залишаються атомарними з погляду запитів системи; вони не замінюють структуровані атрибути. Телеметрія має фіксовані окремі колонки.
+     Друга нормальна форма (2NF). Для складених ключів значення залежать від усієї комбінації. Наприклад, у StationComponents кількості визначаються парою StationId–ComponentTypeId, а не одним зі значень. У InspectionChecks результат залежить від InspectionId–CheckType, у DeviceCapabilities характеристика залежить від ProfileId–MeasurementKind. Окремі довідники виключають дублювання назв типів у таких відношеннях. Для таблиць із простим ключем часткової залежності від складеного ключа немає.
+     Третя нормальна форма (3NF). Станції, типи компонентів, користувачі, пристрої та профілі зберігаються окремо. Історичні записи зберігають посилання на їхні ID, а не повторюють назви й логіни. Разом з тим модель не є формально безвинятковою 3NF: Telemetry містить DeviceId, який функціонально визначається AssignmentId і ProfileId; Defects, Assessments та Decisions зберігають StationId паралельно з пов’язаними ID, які в окремих випадках визначають станцію. Це контрольована надлишковість: складені FK унеможливлюють суперечливу належність.
+     Кількості в InspectionComponents та AssessmentComponents є історичними значеннями і не повинні автоматично замінюватись поточними кількостями StationComponents. WasBlocking фіксує стан дефекту під час оцінювання. Така фіксація фактів відмінних моментів часу є предметною потребою. Audit.TargetType і TargetId є поліморфним текстовим посиланням без FK на всі можливі таблиці; цілісність цього посилання не гарантується SQLite.
+3.6 Реалізація доступу до даних
+     DatabaseConfiguration.ConfigureDatabase визначає шлях до файла, створює каталог та підключає SQLite через UseSqlite. ForeignKeys=true активує перевірку зовнішніх ключів на з’єднанні. InitializeDatabaseAsync виконує MigrateAsync. У MonitoringDbContext сутності й конфігурації Fluent API описують назви таблиць, ключі, зв’язки, індекси, CHECK та перетворення часу. Міграції додають тригери й частковий індекс.
+     Операції create і read реалізовано для основних ресурсів; update обмежено предметними діями (комплектність, роль і активність, зміна пароля, завершення огляду, закриття дефекту та призначення). Загальних HTTP DELETE-маршрутів немає; це відповідає потребі зберігати історію. Для читання застосовано AsNoTracking і проєкції DTO. Записні обробники перевіряють посилання й валідацію, а зміни зберігають через Add/SaveChangesAsync. Для окремих багатокрокових операцій використовують явні SQLite-транзакції. Зразки вихідного коду наведено в додатку Г.
+3.7 Специфікація REST API
+     API використовує HTTP-методи GET, POST і PUT, JSON для тіл запитів і відповідей та числові ідентифікатори в шляхах. GET колекції повертає масив DTO; GET за ID повертає окремий DTO або 404. У реалізованих маршрутах немає query-параметрів фільтрації або пагінації. POST, що створює записи, зазвичай повертає 201 Created і URI запису; PUT комплектності повертає 201 при створенні або 200 при оновленні. Для валідації використано ValidationProblem (400), для інших помилок – ProblemDetails, у конфлікті створення станції – Results.Conflict.
+     Повний перелік маршрутів, DTO, обмежень і статусів наведено в додатку В. Для всіх захищених маршрутів додатково можливі 401 (відсутня або недійсна автентифікація) та 403 (недостатня роль). Логін дозволено анонімно; зміна власного пароля потребує автентифікації. Приклад авторизації: заголовок Authorization: Bearer <token>. У прикладах наведені умовні дані, а не результати виконання HTTP-запитів.
+3.8 Взаємодія API з базою даних
+     Під час POST /api/stations сервер зв’язує JSON із CreateStation, перевіряє код, назву та довжину місця. Обробник перевіряє унікальність коду, створює Station, додає в DbSet і зберігає через SaveChangesAsync; сформований ідентифікатор передається у StationResponse. GET /api/stations/{id} читає за ідентифікатором і проєктує запис у DTO.
+     PUT /api/stations/{stationId}/components/{componentTypeId} перевіряє невід’ємні кількості, існування станції й типу та їх активність. У межах транзакції залежно від наявності складеного ключа створює або оновлює запис StationComponents. Тригер змінює версію підстав готовності при фактичній зміні кількостей.
+     POST /api/telemetry приймає ідентифікатори пристрою, призначення і профілю. Якщо подія з таким самим DeviceId–EventId уже існує і вміст збігається, повертається наявний запис (200); інший вміст з тим самим ключем відхиляється (409). Для нового запису перевіряються контекст, час і відповідність профілю. Успішний запис зберігається транзакційно й повертається 201. Це дозволяє повторити запит без дублювання події.
+3.9 Перевірка функціональності
+     Виконано 52 наявні автоматизовані перевірки з ізольованою копією скомпільованого тестового набору Monitoring.Data.Tests: 52 пройдено, 0 не пройдено, 0 пропущено. Вибірка охоплювала MigrationTests, ModelSmokeTests, AssignmentIntervalTests, TelemetryProvenanceTests, InspectionValidatorTests та AuthenticationRulesTests. Початковий запуск однієї перевірки створення файлової БД не пройшов через відсутність Monitoring.sln у тестовій структурі; після відновлення очікуваної структури та повторного запуску всі 52 перевірки пройшли. Робочу БД не використовували.
+     У створеній ізольованій БД перевірено PRAGMA integrity_check – ok; PRAGMA foreign_key_check не повернув порушень. Зафіксовано п’ять застосованих міграцій. Перевірки охоплюють створення схеми, часові межі призначень, походження і незмінність телеметрії, валідацію станів огляду й правила автентифікації. Вихідний код також містить HTTP-сценарії для станцій, компонентів, користувачів, оглядів, дефектів, пристроїв і доступу, а також тести TelemetryIngestionTests та ReadinessWorkflowTests; вони не входили до цієї вибірки. Результати всіх HTTP-маршрутів і продуктивність не заявляються.
+4 ВИСНОВКИ
+     Розглянуто архітектуру серверної частини MonitoringStation, створено UML-діаграму прецедентів, логічну ER-модель та повне представлення фізичної схеми SQLite. Модель EF Core та міграції забезпечують посилальну цілісність, контроль часових інтервалів і збереження історичних даних. Складено специфікацію реалізованого REST API, включно з обмеженнями доступу, валідацією та обробкою конфліктів. Вибіркова перевірка підтвердила роботу досліджених компонентів БД і валідаторів; перевірка всіх HTTP-сценаріїв та промислової експлуатації потребує окремої роботи.
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+     1. Лещинський В. О., Лещинська І. О., Сокорчук І. П. Методичні вказівки до виконання лабораторних робіт з дисципліни «Аналіз та рефакторинг коду програмного забезпечення». Харків: ХНУРЕ, 2024. 22 с.
+     2. Методичні вказівки до лабораторних робіт з дисципліни «Аналіз та рефакторинг коду програмного забезпечення». Розділ 3.2; перелік індивідуальних тем 2026–2027, ID 10.
+     3. Microsoft. Minimal APIs quick reference. URL: https://learn.microsoft.com/aspnet/core/fundamentals/minimal-apis (дата звернення: 28.12.2026).
+     4. Microsoft. Entity Framework Core. URL: https://learn.microsoft.com/ef/core/ (дата звернення: 28.12.2026).
+     5. Object Management Group. Unified Modeling Language, version 2.5.1. URL: https://www.omg.org/spec/UML/2.5.1/ (дата звернення: 28.12.2026).
+     6. SQLite. CREATE TABLE. URL: https://sqlite.org/lang_createtable.html (дата звернення: 28.12.2026).
+     7. MonitoringStation. Вихідний код серверної частини, модель даних, міграції та автоматизовані тести.
+     
+
+ДОДАТОК А
+Діаграми прецедентів та логічної моделі
+     На рисунку А.1 показано межу сервера, зовнішні ролі та підтримувані цілі. На рисунках А.2–А.5 представлено логічні відношення: посилання в правій частині є повторними зображеннями сутностей.
+
+Рисунок А.1 – UML-діаграма прецедентів серверної частини
+     Користувач з будь-якою з трьох ролей має доступ до предметного читання. IoT-клієнт використовує токен з правом запису телеметрії.
+     
+
+
+Рисунок А.2 – ER-модель: станція, тип компонента
+     На схемі наведено сутності: станція, тип компонента, комплект станції, користувач, огляд. Стрілки відображають зв’язки від залежної сутності до батьківської.
+     
+
+
+Рисунок А.3 – ER-модель: перевірка огляду, комплект під час огляду
+     На схемі наведено сутності: перевірка огляду, комплект під час огляду, дефект, запис аудиту. Стрілки відображають зв’язки від залежної сутності до батьківської.
+     
+
+
+Рисунок А.4 – ER-модель: пристрій, призначення пристрою
+     На схемі наведено сутності: пристрій, призначення пристрою, профіль пристрою, вимірювальна можливість, подія телеметрії. Стрілки відображають зв’язки від залежної сутності до батьківської.
+     
+
+
+Рисунок А.5 – ER-модель: оцінка готовності, причина оцінки
+     На схемі наведено сутності: оцінка готовності, причина оцінки, комплект під час оцінки, дефект під час оцінки, телеметрія оцінки, рішення про допуск. Стрілки відображають зв’язки від залежної сутності до батьківської.
+     
+
+ДОДАТОК Б
+Фізична структура SQLite
+     На рисунках Б.1–Б.8 наведено повну фізичну схему за SQLite PRAGMA. PK – первинний ключ (номер позначає порядок складеного ключа); FK – зовнішній ключ; NN – NOT NULL; NULL – допускає NULL; D – DEFAULT; UQ – унікальне обмеження або індекс. Стрілки показують відповідність колонок зовнішнього ключа колонкам цільової таблиці; цільові вузли повторюються. CHECK наведено за фактичними назвами; вирази – у таблиці 3.2. Усі предметні FK мають ON DELETE RESTRICT.
+
+Рисунок Б.1 – Фізична схема: Stations, ComponentTypes, Users
+     Таблиці на аркуші: Stations, ComponentTypes, Users. Зовнішні ключі відображають фактичні посилання SQLite.
+     
+
+
+Рисунок Б.2 – Фізична схема: StationComponents, Inspections
+     Таблиці на аркуші: StationComponents, Inspections. Зовнішні ключі відображають фактичні посилання SQLite.
+     
+
+
+Рисунок Б.3 – Фізична схема: InspectionChecks, InspectionComponents, Defects
+     Таблиці на аркуші: InspectionChecks, InspectionComponents, Defects. Зовнішні ключі відображають фактичні посилання SQLite.
+     
+
+
+Рисунок Б.4 – Фізична схема: Devices, Assignments, DeviceProfiles
+     Таблиці на аркуші: Devices, Assignments, DeviceProfiles. Зовнішні ключі відображають фактичні посилання SQLite.
+     
+
+
+Рисунок Б.5 – Фізична схема: DeviceCapabilities, Telemetry
+     Таблиці на аркуші: DeviceCapabilities, Telemetry. Зовнішні ключі відображають фактичні посилання SQLite.
+     
+
+
+Рисунок Б.6 – Фізична схема: Assessments, AssessmentReasons, AssessmentComponents
+     Таблиці на аркуші: Assessments, AssessmentReasons, AssessmentComponents. Зовнішні ключі відображають фактичні посилання SQLite.
+     
+
+
+Рисунок Б.7 – Фізична схема: AssessmentDefects, AssessmentTelemetry, Decisions, Audit
+     Таблиці на аркуші: AssessmentDefects, AssessmentTelemetry, Decisions, Audit. Зовнішні ключі відображають фактичні посилання SQLite.
+     
+
+
+Рисунок Б.8 – Фізична схема: __EFMigrationsHistory, __EFMigrationsLock, sqlite_sequence
+     Таблиці на аркуші: __EFMigrationsHistory, __EFMigrationsLock, sqlite_sequence. Службові таблиці підтримують міграції та лічильники AUTOINCREMENT.
+     
+
+ДОДАТОК В
+Специфікація REST API
+     Базовий префікс /api. A – Administrator; I – Inspector; O – Operator; усі – A/I/O; анонімно – токен не потрібний. Параметри в фігурних дужках мають тип long. Query-параметрів у перелічених обробниках немає. Для GET колекції відповідь – масив зазначеного DTO. Для захищених маршрутів 401 і 403 є спільними; нижче наведені основні специфічні статуси. Тіла помилок ProblemDetails або ValidationProblem, крім окремого Conflict у Stations.
+В.1 /api/auth
+Таблиця В.1 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиPOST /loginLoginRequest → LoginResponse
+анонімно200, 400, 401, 429
+Логін до 120; пароль до 1024; обмеження невдалих спробPOST /change-passwordChangePasswordRequest → —
+усі204, 400, 401
+Поточний і новий непорожні паролі до 1024; перевірка поточного пароляВ.2 /api/stations
+Таблиця В.2 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → StationResponse[]
+усі200
+Список записівGET /{id}— → StationResponse
+усі200, 404
+Запис за IDPOST /CreateStation → StationResponse
+A201, 400, 409
+Код 1–64 ASCII: літери, цифри, . _ -; назва до 120; місце до 160; конфлікт кодуВ.3 /api/component-types
+Таблиця В.3 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → ComponentTypeResponse[]
+усі200
+Список записівGET /{id}— → ComponentTypeResponse
+усі200, 404
+Запис за IDPOST /CreateComponentType → ComponentTypeResponse
+A201, 400, 409
+Код 1–64 ASCII; назва до 120; конфлікт кодуВ.4 /api/stations/{stationId}/components
+Таблиця В.4 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → StationComponentResponse[]
+усі200, 404
+Комплект станціїGET /{componentTypeId}— → StationComponentResponse
+усі200, 404
+Один вид компонентаPUT /{componentTypeId}SetStationComponent → StationComponentResponse
+A/I200, 201, 400, 404, 409, 503
+Обидві кількості невід’ємні; станція і тип існують, не виведені/неактивніВ.5 /api/users
+Таблиця В.5 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → UserResponse[]
+A200
+Список записівGET /{id}— → UserResponse
+A200, 404
+Запис за IDPOST /CreateUser → UserResponse
+A201, 400, 409
+Логін до 120, пароль до 1024; роль A/I/O; унікальний логінPUT /{id}/roleChangeUserRole → UserResponse
+A200, 400, 404, 409
+Дійсна роль; не можна понизити останнього активного адміністратораPUT /{id}/activeSetUserActive → UserResponse
+A200, 400, 404, 409
+Обов’язкова булева ознака; не можна деактивувати останнього адміністратораВ.6 /api/inspections
+Таблиця В.6 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → InspectionResponse[]
+усі200
+Список записівGET /{id}— → InspectionResponse
+усі200, 404
+Запис за IDPOST /CreateInspection → InspectionResponse
+A/I201, 400, 403, 404
+Додатні ID, UTC не в майбутньому; автор = автентифікований; статус InProgress/Completed; два масиви без дублікатів; кількості невід’ємніGET /{id}/checks— → InspectionCheckResponse[]
+усі200, 404
+Перевірки оглядуPOST /{id}/checksInspectionCheckInput → —
+A/I204, 400, 404, 409
+Непорожній тип, Passed/Failed/NotChecked; лише InProgress; унікальний типPOST /{id}/complete— → InspectionResponse
+A/I200, 404, 409
+Завершення InProgressGET /{id}/components— → InspectionComponentResponse[]
+усі200, 404
+Зафіксований комплект оглядуВ.7 /api/defects
+Таблиця В.7 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → DefectResponse[]
+усі200
+Список записівGET /{id}— → DefectResponse
+усі200, 404
+Запис за IDPOST /CreateDefect → DefectResponse
+A/I201, 400, 403, 404, 409
+Додатні ID, опис і ознака блокування; автор = поточний користувач; огляд і компонент належать станціїPOST /{id}/closeCloseDefect → DefectResponse
+A/I200, 400, 404, 409
+Непорожня причина; дефект ще відкритийВ.8 /api/devices
+Таблиця В.8 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → DeviceResponse[]
+усі200
+Список записівGET /{id}— → DeviceResponse
+усі200, 404
+Запис за IDPOST /CreateDevice → DeviceResponse
+A201, 400, 409
+Код 1–64 ASCII; модель до 120; унікальний кодВ.9 /api/device-profiles
+Таблиця В.9 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → DeviceProfileResponse[]
+усі200
+Список записівGET /{id}— → DeviceProfileResponse
+усі200, 404
+Запис за IDPOST /CreateDeviceProfile → DeviceProfileResponse
+A201, 400, 404, 409
+Додатний ID та версія; статус калібрування; UTC; масив можливостей, унікальні види, скінченні числа, діапазон і точністьGET /{id}/capabilities— → DeviceCapabilityResponse[]
+усі200, 404
+Можливості профілюВ.10 /api/device-assignments
+Таблиця В.10 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → DeviceAssignmentResponse[]
+усі200
+Список записівGET /{id}— → DeviceAssignmentResponse
+усі200, 404
+Запис за IDPOST /CreateDeviceAssignment → DeviceAssignmentResponse
+A/I201, 400, 404, 409
+Додатні ID; пристрій і станція не виведені; інтервал не перетинаєтьсяPOST /{id}/close— → DeviceAssignmentResponse
+A/I200, 404, 409
+Відкрите призначення; час закриття після початку й не суперечить телеметріїВ.11 /api/telemetry
+Таблиця В.11 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → TelemetryResponse[]
+усі200
+Список записівGET /{id}— → TelemetryResponse
+усі200, 404
+Запис за IDPOST /CreateTelemetry → TelemetryResponse
+A/O200, 201, 400, 404, 409, 503
+Додатні ID; eventId та qualityCode до 128; UTC не в майбутньому; скінченні числа; qualityNote до 2048; ідемпотентність та походженняВ.12 /api/readiness
+Таблиця В.12 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → ReadinessResponse[]
+усі200
+Список записівGET /{id}— → ReadinessResponse
+усі200, 404
+Запис за IDPOST /stations/{stationId}— → ReadinessResponse
+A/O201, 404, 409
+Розрахунок і фіксація оцінкиGET /{id}/reasons— → AssessmentReasonResponse[]
+усі200, 404
+Причини оцінкиGET /{id}/components— → AssessmentComponentResponse[]
+усі200, 404
+Комплект під час оцінкиGET /{id}/telemetry— → AssessmentTelemetryResponse[]
+усі200, 404, 409
+Пов’язані події; контроль станціїGET /{id}/defects— → AssessmentDefectResponse[]
+усі200, 404, 409
+Пов’язані дефекти; контроль станціїВ.13 /api/admission
+Таблиця В.13 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → AdmissionResponse[]
+усі200
+Список записівGET /{id}— → AdmissionResponse
+усі200, 404
+Запис за IDPOST /CreateAdmission → AdmissionResponse
+A/O201, 400, 404, 409
+Додатні ID; Approved/Rejected; непорожня причина; належність оцінки станції; для Approved Ready та актуальністьGET /stations/{stationId}/current— → CurrentAdmission
+усі200, 404
+Чинність останнього рішенняВ.14 /api/audit
+Таблиця В.14 – Методи ресурсу
+Метод; шлях (відносно префікса)Вхід → вихід; рольСтатуси; умовиGET /— → AuditResponse[]
+A200
+Список записівGET /{id}— → AuditResponse
+A200, 404
+Запис за ID     Усього 54 маршрутів. DTO у таблицях наведено за назвами фактичних типів. CurrentAdmission є умовною назвою анонімного об’єкта відповіді, а не окремим C#-типом.
+В.15 Контракти даних
+     Імена JSON-властивостей наведено у camelCase. Позначка ? означає nullable-тип у DTO (не обов’язково дозволений null після валідації); масиви позначено []. long/int – цілі числа, double – число, bool – логічне значення, DateTime – рядок ISO 8601. Поля типу string – рядки.
+Таблиця В.15 – Поля DTO
+НазваПоляAdmissionResponseid: long; stationId: long; assessmentId: long; decidedById: long; decision: string; reason: string; decidedAtUtc: DateTimeAssessmentComponentResponseassessmentId: long; componentTypeId: long; requiredQuantity: int; actualQuantity: intAssessmentDefectResponseassessmentId: long; defectId: long; wasBlocking: boolAssessmentReasonResponseassessmentId: long; reasonCode: string; details: string?AssessmentTelemetryResponseassessmentId: long; telemetryId: longAuditResponseid: long; actorId: long?; action: string; targetType: string; targetId: string; occurredAtUtc: DateTimeChangePasswordRequestcurrentPassword: string?; newPassword: string?ChangeUserRolerole: string?CloseDefectreason: string?ComponentTypeResponseid: long; code: string; name: string; active: boolCreateAdmissionstationId: long; assessmentId: long; decision: string?; reason: string?CreateComponentTypecode: string?; name: string?CreateDefectstationId: long; inspectionId: long?; componentTypeId: long?; description: string?; isBlocking: bool?; reportedById: longCreateDevicecode: string?; model: string?CreateDeviceAssignmentstationId: long; deviceId: longCreateDeviceProfiledeviceId: long; version: int; calibrationStatus: string?; calibrationAtUtc: DateTime?; notes: string?; capabilities: DeviceCapabilityInput?[]?CreateInspectionstationId: long; inspectorId: long; inspectedAtUtc: DateTime?; status: string?; notes: string?; checks: InspectionCheckInput?[]?; components: InspectionComponentInput?[]?CreateStationcode: string?; name: string?; location: string?CreateTelemetryassignmentId: long; deviceId: long; profileId: long; eventId: string?; observedAtUtc: DateTime?; temperatureC: double?; voltageV: double?; enclosureOpen: bool?; selfTestPassed: bool?; qualityCode: string?; qualityNote: string?CreateUserlogin: string?; password: string?; role: string?CurrentAdmissionstationId: long; decisionId: long?; isCurrent: boolDefectResponseid: long; stationId: long; inspectionId: long?; componentTypeId: long?; description: string; isBlocking: bool; reportedAtUtc: DateTime; closedAtUtc: DateTime?; closureReason: string?; reportedById: long; closedById: long?DeviceAssignmentResponseid: long; stationId: long; deviceId: long; startedAtUtc: DateTime; endedAtUtc: DateTime?DeviceCapabilityInputmeasurementKind: string?; sensorDescription: string?; unit: string?; rangeMin: double?; rangeMax: double?; declaredAccuracy: double?; accuracyUnit: string?; accuracyBasis: string?; demonstrationOnly: bool?DeviceCapabilityResponseprofileId: long; measurementKind: string; sensorDescription: string?; unit: string; rangeMin: double?; rangeMax: double?; declaredAccuracy: double?; accuracyUnit: string?; accuracyBasis: string?; demonstrationOnly: boolDeviceProfileResponseid: long; deviceId: long; version: int; recordedAtUtc: DateTime; calibrationStatus: string; calibrationAtUtc: DateTime?; notes: string?DeviceResponseid: long; code: string; model: string; createdAtUtc: DateTime; retiredAtUtc: DateTime?InspectionCheckInputcheckType: string?; result: string?; note: string?InspectionCheckResponseinspectionId: long; checkType: string; result: string; note: string?InspectionComponentInputcomponentTypeId: long; requiredQuantity: int?; actualQuantity: int?InspectionComponentResponseinspectionId: long; componentTypeId: long; requiredQuantity: int; actualQuantity: intInspectionResponseid: long; stationId: long; inspectorId: long; inspectedAtUtc: DateTime; recordedAtUtc: DateTime; status: string; notes: string?LoginRequestlogin: string?; password: string?LoginResponseaccessToken: string; tokenType: string; expiresIn: intReadinessResponseid: long; stationId: long; assessedAtUtc: DateTime; outcome: string; ruleVersion: string; inspectionId: long?SetStationComponentrequiredQuantity: int?; actualQuantity: int?SetUserActiveactive: bool?StationComponentResponsestationId: long; componentTypeId: long; requiredQuantity: int; actualQuantity: intStationResponseid: long; code: string; name: string; location: string?; createdAtUtc: DateTime; retiredAtUtc: DateTime?TelemetryResponseid: long; assignmentId: long; deviceId: long; profileId: long; eventId: string; observedAtUtc: DateTime; receivedAtUtc: DateTime; temperatureC: double?; voltageV: double?; enclosureOpen: bool?; selfTestPassed: bool?; qualityCode: string; qualityNote: string?UserResponseid: long; login: string; role: string; active: bool; createdAtUtc: DateTime     
+
+В.16 Приклади HTTP-взаємодії
+     Нижче наведено приклади, побудовані за контрактами. Ідентифікатори, час і значення умовні; ці запити не подавалися як фактичні результати HTTP-тестування. Для захищеної операції треба підставити дійсний токен відповідної ролі.
+POST /api/stations/ HTTP/1.1
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"code":"ST-01","name":"Станція 1","location":null}
+
+HTTP/1.1 201 Created
+Location: /api/stations/1
+{"id":1,"code":"ST-01","name":"Станція 1",
+ "location":null,"createdAtUtc":"2026-12-28T08:00:00Z",
+ "retiredAtUtc":null}
+     Зміна кількостей для існуючого запису комплектності (A/I) повертає 200 OK; якщо запису ще немає – 201 Created.
+PUT /api/stations/1/components/2 HTTP/1.1
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"requiredQuantity":3,"actualQuantity":2}
+
+HTTP/1.1 200 OK
+{"stationId":1,"componentTypeId":2,
+ "requiredQuantity":3,"actualQuantity":2}
+     Перевірка чинності останнього рішення доступна всім автентифікованим ролям. Вихід true вимагає Approved, Ready та актуальної оцінки.
+GET /api/admission/stations/1/current HTTP/1.1
+Authorization: Bearer <token>
+
+HTTP/1.1 200 OK
+{"stationId":1,"decisionId":null,"isCurrent":false}
+     
+
+ДОДАТОК Г
+Фрагменти реалізації
+     Лістинги відтворюють окремі рядки вихідного коду з їх фактичними номерами. Наведено підключення БД, читання, запис, оновлення, валідацію та політику доступу.
+     Фрагмент src/Monitoring.Api/Configuration/DatabaseConfiguration.cs (рядки 29–41).
+ 29          var connectionString = new SqliteConnectionStringBuilder
+ 30          {
+ 31              DataSource = databasePath,
+ 32              ForeignKeys = true
+ 33          }.ToString();
+ 34  
+ 35          builder.Services.AddDbContext<MonitoringDbContext>(
+ 36              options => options.UseSqlite(connectionString)
+ 37          );
+ 38      }
+ 39  
+ 40      public static async Task InitializeDatabaseAsync(
+ 41          this WebApplication app
+     Фрагмент src/Monitoring.Api/Features/Stations/StationHandlers.cs (рядки 11–21).
+ 11      )
+ 12      {
+ 13          var stations = await db.Stations
+ 14              .AsNoTracking()
+ 15              .OrderBy(station => station.Id)
+ 16              .Select(StationMapper.Projection)
+ 17              .ToListAsync();
+ 18  
+ 19          return Results.Ok(stations);
+ 20      }
+ 21  
+     Фрагмент src/Monitoring.Api/Features/Stations/StationHandlers.cs (рядки 59–76).
+ 59              Name = input.Name!.Trim(),
+ 60              Location = input.Location,
+ 61              CreatedAtUtc = DateTime.UtcNow
+ 62          };
+ 63  
+ 64          db.Stations.Add(entity);
+ 65  
+ 66          try
+ 67          {
+ 68              await db.SaveChangesAsync();
+ 69          }
+ 70          catch (DbUpdateException exception)
+ 71              when (exception.InnerException is SqliteException
+ 72              {
+ 73                  SqliteErrorCode: 19,
+ 74                  SqliteExtendedErrorCode: 2067
+ 75              })
+ 76          {
+     Фрагмент src/Monitoring.Api/Features/StationComponents/StationComponentHandlers.cs (рядки 91–105).
+ 91  
+ 92                  db.StationComponents.Add(item);
+ 93              }
+ 94  
+ 95              item!.RequiredQuantity = input!.RequiredQuantity!.Value;
+ 96              item.ActualQuantity = input.ActualQuantity!.Value;
+ 97  
+ 98              await db.SaveChangesAsync();
+ 99              await transaction.CommitAsync();
+100  
+101              var response = new StationComponentResponse(
+102                  stationId,
+103                  componentTypeId,
+104                  item.RequiredQuantity,
+105                  item.ActualQuantity
+     Фрагмент src/Monitoring.Api/Features/StationComponents/StationComponentValidator.cs (рядки 5–12).
+  5      public static Dictionary<string, string[]> Validate(SetStationComponent? input)
+  6      {
+  7          var errors = new Dictionary<string, string[]>();
+  8          if (input?.RequiredQuantity is null or < 0) errors["requiredQuantity"] = ["A nonnegative integer is required."];
+  9          if (input?.ActualQuantity is null or < 0) errors["actualQuantity"] = ["A nonnegative integer is required."];
+ 10          return errors;
+ 11      }
+ 12  }
+     Фрагмент src/Monitoring.Api/Features/StationComponents/StationComponentEndpoints.cs (рядки 18–29).
+ 18              .ProducesProblem(404);
+ 19  
+ 20          group.MapPut("/{componentTypeId:long}", StationComponentHandlers.SetAsync)
+ 21              .RequireAuthorization(AuthRoles.InspectionWrite)
+ 22              .Produces<StationComponentResponse>(200)
+ 23              .Produces<StationComponentResponse>(201)
+ 24              .ProducesValidationProblem()
+ 25              .ProducesProblem(404)
+ 26              .ProducesProblem(409)
+ 27              .ProducesProblem(503);
+ 28      }
+ 29  }
+     У прикладах конфігурація SQLite задає зовнішні ключі, читання проєктує відповідь, операції запису використовують EF Core, а маршрут PUT захищений політикою InspectionWrite.
+2
+     

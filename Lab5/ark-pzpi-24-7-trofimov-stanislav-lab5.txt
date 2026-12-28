@@ -1,0 +1,404 @@
+﻿Харківський національний університет радіоелектроніки
+Факультет комп’ютерних наук
+Кафедра програмної інженерії
+ЗВІТ
+до лабораторної роботи №5
+з дисципліни «Аналіз та рефакторинг коду програмного забезпечення»
+на тему «Розгортання програмної системи та демонстрація її роботи»
+Програмна система контролю готовності мобільних станцій моніторингу
+Виконав
+студент групи ПЗПІ-24-7
+Трофімов Станіслав
+Перевірив
+асистент кафедри програмної інженерії
+Лапшин Дмитро Юрійович
+Харків 2026
+     
+
+1 ІСТОРІЯ ЗМІН
+Таблиця 1.1 – Історія підготовки звіту
+№ДатаВерсіяОпис змін128.12.20261.0Підготовлено опис розгортання, схеми взаємодії та результати ізольованої перевірки.2 ЗАВДАННЯ
+2.1 Формулювання завдання
+     Відповідно до методичних вказівок [1, 2] необхідно підготувати розгортання програмної системи, дослідити взаємодію компонентів, продемонструвати працездатність серверної частини та програмного IoT-клієнта, перевірити основні функції й оформити результати. Індивідуальна тема №10 – «Програмна система контролю готовності мобільних станцій моніторингу».
+2.2 Мета роботи
+     Дослідити контейнеризацію MonitoringStation з використанням Docker та Docker Compose, налаштування взаємодії API й клієнта, ініціалізацію SQLite, авторизацію, адміністрування та бізнес-процеси визначення готовності. Перевірити наскрізне передавання телеметрії, повторний запуск, збереження стану й поведінку за недоступності сервера.
+2.3 Матеріали та межі виконання
+     Досліджено файли розгортання, вихідний код, міграції та наявні тестові збірки MonitoringStation [6]. Система містить ASP.NET Core REST API, SQLite з Entity Framework Core та консольний IoT-клієнт C#/.NET 10. Фізичних сенсорів, прошивки, ESP32, веб- й Android-клієнтів, MQTT, фактичної LLM-інтеграції та окремого сервера SQLite немає.
+     Через відмову доступу до Docker Engine фактичну збірку образів і запуск контейнерів не виконано. Натомість перевірено Compose-конфігурацію та здійснено незалежний локальний запуск програмних компонентів у режимі Production з новою тестовою SQLite-БД. Результати локального запуску не є підтвердженням працездатності Docker-томів або контейнерів.
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+3.1 Архітектура розгортання програмної системи
+     Розгортання передбачає два автономні процеси: сервер, який приймає HTTP-запити та управляє предметними даними, і програмний IoT-клієнт, який формує телеметрію. SQLite є вбудованим рушієм у серверному процесі; база даних є файлом, доступним API через EF Core, а не мережевим сервісом. Клієнт не має доступу до файла та взаємодіє виключно із серверним контрактом.
+Таблиця 3.1 – Склад компонентів
+ПроєктВідповідальністьРозгортанняMonitoring.ApiKestrel, REST API, JWT, бізнес-логіка й адміністративні операції.Сервіс api.Monitoring.DataМоделі, контекст EF Core, SQLite, міграції та обмеження.Залежність API, не контейнер.Monitoring.IoT.ClientКонсольний процес: конфігурація, вимірювання, діагностика, HTTP-повтори.Сервіс iot-client.Monitoring.DemoSeederРазове формування нової демонстраційної БД.Не входить до Compose.Monitoring.Data.TestsТести моделі, міграцій, API, правил і клієнта.Виконується окремо.     Monitoring.Api використовує net10.0, ASP.NET Core JwtBearer 10.0.12 і Swashbuckle.AspNetCore 6.8.1; Monitoring.Data використовує EF Core SQLite 10.0.12. Monitoring.IoT.Client – застосунок net10.0 типу Exe на стандартних бібліотеках .NET. Схему передбаченого розгортання показано на рисунку А.1.
+3.2 Контейнеризація серверної частини
+     Файл src/Monitoring.Api/Dockerfile (лістинг Б.1) містить дві стадії. Стадія build базується на mcr.microsoft.com/dotnet/sdk:10.0, використовує /src, копіює файли проєктів Monitoring.Api і Monitoring.Data, відновлює NuGet-залежності, після чого копіює вихідний код. Команда dotnet publish із конфігурацією Release та --no-restore записує результат до /out.
+     Стадія runtime використовує mcr.microsoft.com/dotnet/aspnet:10.0 і каталог /app. USER root застосовується для створення /data та передачі права власності APP_UID. Публікація копіюється з /out; процес запускається під USER APP_UID командою dotnet Monitoring.Api.dll. ENV задає ApiListenAny=true, ApiPort=8080 і DatabasePath=/data/monitoring.db. EXPOSE 8080 документує внутрішній порт, але сам не публікує його на хості.
+     Багатостадійна збірка відокремлює SDK від середовища виконання [3]. Використання непривілейованого користувача обмежує привілеї процесу в межах передбаченого образу. Фактичну доступність APP_UID, права запису змонтованого тому, розмір образу та успішне виконання інструкцій Dockerfile не підтверджено.
+3.3 Контейнеризація програмного IoT-клієнта
+     Файл src/Monitoring.IoT.Client/Dockerfile (лістинг Б.2) також має стадії build та runtime. Після копіювання csproj виконується restore, далі копіюється код і публікується Release у /out. Runtime-образ mcr.microsoft.com/dotnet/runtime:10.0 містить /app, скопійований результат публікації та USER APP_UID. Точка входу – dotnet Monitoring.IoT.Client.dll. Клієнту не потрібні ASP.NET Core runtime, власний зовнішній порт або доступ до SQLite.
+     appsettings.json копіюється в результат збірки згідно з csproj. Початкова адреса – http://localhost:5187/, придатна для локального запуску з API на хості. У контейнері localhost означає той самий контейнер; Compose перевизначає IOT__ApiBaseUrl на http://api:8080/. Ім’я api є DNS-іменем сервісу в мережі Compose.
+     Файл .dockerignore виключає bin, obj, .vs, TestResults, файли БД і резервні копії, .git, .env та .env.*, крім .env.example, а також docs і tests. Це мінімізує передачу зайвих артефактів у контекст збірки та виключає штатне копіювання робочої БД і конфіденційного .env. Така конфігурація не доводить відсутності секретів у всіх інших файлах.
+3.4 Docker Compose та взаємодія компонентів
+     compose.yaml задає два сервіси, обидва збираються з кореня рішення за окремими Dockerfile. Немає додаткових мереж, healthcheck, ресурсних лімітів чи Kubernetes. Compose створює стандартну мережу проєкту. Том monitoring-data належить Compose-проєкту та монтується до /data виключно в API.
+Таблиця 3.2 – Параметри Compose
+Параметрapiiot-clientbuild.context..build.dockerfilesrc/Monitoring.Api/Dockerfilesrc/Monitoring.IoT.Client/Dockerfileports127.0.0.1:${API_PORT:-5187}:8080Не публікуєтьсяvolumesmonitoring-data:/dataНе заданоdepends_onНе заданоapirestartunless-stoppedunless-stoppedhealthcheck / ресурсиНе заданоНе задано     На хості типовий HTTP API доступний на 127.0.0.1:5187, а всередині мережі – api:8080. Прив’язка 127.0.0.1 обмежує публікацію інтерфейсом loopback. Опублікований порт можна змінити через API_PORT, не змінюючи внутрішній порт 8080. Це конфігураційна модель, а не спостережений стан контейнерів.
+     depends_on задає порядок створення й запуску: спочатку api, потім iot-client. Це не засвідчує готовність Kestrel після міграцій і bootstrap: для очікування здорового сервісу потрібний healthcheck та умова service_healthy [4], яких у файлі немає. unless-stopped визначає політику перезапуску, але не перевіряє логічну коректність відповідей. За порожнього токена IoT-клієнт завершується з кодом 1; політика перезапуску не усуває причину.
+     Для зупинки навчального оточення передбачено docker compose stop або docker compose down для конкретного проєкту. Іменований том має зберігатися після звичайного down без -v; down -v призначено лише для свідомого видалення ізольованих тестових даних. Реальні операції з контейнерами чи томами не виконувалися.
+3.5 Конфігурація середовища
+     3.5.1 Налаштування серверної частини
+Таблиця 3.3 – Середовищні параметри API
+Ключ Compose / .NETПризначенняASPNETCORE_ENVIRONMENTProduction; Swagger middleware лише в Development.ApiListenAny / ApiPorttrue / 8080; Kestrel слухає всі інтерфейси контейнера.DATABASE_PATH → DatabasePathЗа замовчуванням /data/monitoring.db.JWT_SIGNING_KEY → Jwt__SigningKeyОбов’язковий Base64-секрет, не менше 32 декодованих байтів.JWT_ISSUER → Jwt__IssuerMonitoring.Api.JWT_AUDIENCE → Jwt__AudienceMonitoring.Client.BOOTSTRAP_LOGIN → Bootstrap__LoginОбов’язковий параметр Compose; логін первинного адміністратора.BOOTSTRAP_PASSWORD → Bootstrap__PasswordОбов’язковий параметр Compose; пароль первинного адміністратора.     Program.cs задає ListenAnyIP або ListenLocalhost залежно від ApiListenAny; за відсутності ApiPort використовується 5187. UseExceptionHandler та AddProblemDetails забезпечують обробку помилок запитів. Swagger налаштовується у контейнері залежностей, проте middleware UseSwagger та UseSwaggerUI підключаються лише для Development. Тому в штатному Compose Production інтерактивний Swagger недоступний.
+     DatabaseConfiguration формує SqliteConnectionStringBuilder з DataSource і ForeignKeys=true. Якщо DatabasePath не встановлено, шлях утворюється від кореня, обчисленого з ContentRootPath. Каталог файла створюється до підключення. При запуску InitializeDatabaseAsync викликає MigrateAsync, потім InitializeAdministratorAsync. Це відбувається до RunAsync: незастосована міграція або некоректний bootstrap можуть унеможливити запуск API. Міграції при старті відповідають механізму EF Core, але в промислових середовищах потребують окремого контролю [5].
+     AdminBootstrap у транзакції перевіряє наявних адміністраторів. Якщо існує активний Administrator, новий запис не створюється; якщо адміністратори є, але всі неактивні, ініціалізація відхиляється. За відсутності адміністратора перевіряються логін, пароль і унікальність логіна, формується хеш PasswordHasher та аудит AdministratorBootstrapped. Ініціалізація не скидає наявний пароль.
+     JWT SigningKey перевіряється на непорожнє значення, коректний Base64 та довжину. Токени підписуються HS256 зі строком дії 60 хвилин. Перевіряються підпис, issuer, audience, строк дії, sub і av; чинні роль та активність читаються з БД, AuthenticationVersion має збігатися. Відсутній чи недійсний токен дає 401, відсутність необхідної ролі – 403. Значення секретів не наведено; .env.example містить лише позначки для заміни.
+     3.5.2 Налаштування IoT-клієнта
+Таблиця 3.4 – Налаштування клієнта в Compose
+Змінна .envЗмінна процесуТипове значенняIOT_TOKENMONITORING_IOT_TOKENПорожньо; потрібний JWTIOT_API_URLIOT__ApiBaseUrlhttp://api:8080/IOT_DEVICE_ID, IOT_PROFILE_ID, IOT_ASSIGNMENT_IDIOT__DeviceId, IOT__ProfileId, IOT__AssignmentId1, 1, 1IOT_INTERVAL_SECONDS, IOT_TIMEOUT_SECONDSIOT__IntervalSeconds, IOT__TimeoutSeconds10; 5 сIOT_MAX_ATTEMPTS, IOT_RETRY_DELAY_SECONDSIOT__MaxAttempts, IOT__RetryDelaySeconds3; 2 сIOT_WINDOW_SIZEIOT__WindowSize5IOT_TEMPERATURE_C, IOT_VOLTAGE_V, IOT_ENCLOSURE_OPENIOT__TemperatureC, IOT__VoltageV, IOT__EnclosureOpen25 °C; 12 В; falseIOT_TEMPERATURE_HIGH, IOT_TEMPERATURE_CRITICALIOT__TemperatureHigh, IOT__TemperatureCritical35; 45 °CIOT_VOLTAGE_LOW, IOT_VOLTAGE_CRITICALIOT__VoltageLow, IOT__VoltageCritical11; 10 В     Клієнт завантажує JSON, застосовує IOT__ overrides і перевіряє параметри, після чого читає MONITORING_IOT_TOKEN окремо. Позитивні ID не гарантують існування записів. Інтервал становить 1–86400 с, тайм-аут 1–300 с, спроби 1–10, затримка 0–300 с, вікно 1–1000; пороги скінченні та впорядковані. Серверний запис вимагає роль Administrator або Operator.
+     Клієнт повторює HTTP 408, 429, коди від 500 та мережеві помилки й тайм-аути до ліміту; після невдачі продовжує цикл. Нова ітерація породжує нову подію. Автоматичного збору/оновлення JWT немає. Налаштування перечитуються лише при новому запуску. InvalidDataException власної валідації не охоплено фільтром Program; обмеження ЛБ №4 залишається в коді. У ЛБ №5 окремий тест аварійного завершення не повторювали.
+     3.5.3 Підготовка станції та демонстраційних даних
+     Спочатку запускають API з новою БД, JWT-ключем і bootstrap-обліковими даними. Після міграцій – вхід адміністратора, створення оператора/оглядача, станції, пристрою, профілю і призначення, отримання токена з правом ReadinessWrite та передача фактичних ID клієнту. У Compose доцільно спочатку підняти тільки api, підготувати контекст і токен, потім запустити iot-client.
+     Monitoring.DemoSeeder є альтернативним разовим інструментом. Program вимагає аргумент – шлях нової БД у demo-data. DemoGenerator.ValidatePath відхиляє інші каталоги, не-.db розширення, символічні посилання і наявний файл; пароль надходить через MONITORING_DEMO_PASSWORD. Створюються міграції, demo-admin, станції, пристрої та інші демонстраційні записи. Seeder не запускається автоматично в Compose. У функціональному експерименті контекст створено через API, а не Seeder.
+3.6 Процес розгортання
+     3.6.1 Перевірка Docker та конфігурації
+     У Windows/amd64 наявний Docker CLI 29.9.2 (API version 1.56), контекст desktop-linux, Docker Compose v5.6.1. Команда docker version повернула відомості клієнта, але запит до Engine завершився повідомленням permission denied while trying to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine. Серверна версія Docker не отримана. Відсутність доступу не означає некоректність конфігурації, але не дозволяє перевірити образи чи контейнери.
+Таблиця 3.5 – Фактичні результати підготовки
+Перевірка / командаРезультатdocker versionCLI 29.9.2; Engine недоступний (permission denied).docker compose versionDocker Compose v5.6.1.docker compose --env-file .env.example -p monitoring-lab5-qa config --quietКод завершення 0; конфігурація розібрана.docker compose --env-file .env.example -p monitoring-lab5-qa config --servicesapi; iot-client.Dockerfile за обома шляхамиНаявні, прочитані та звірені статично.docker compose build / up / psНе виконувалися: Engine недоступний.Docker volume / restart / logsНе перевірено на реальних контейнерах.     config --quiet перевіряє структуру і підстановки Compose, але не перевіряє Base64 секрету, існування предметних записів, дозвіл запису в том або успіх збірки. Для цього використано копію compose.yaml та .env.example, а не конфіденційний .env.
+     3.6.2 Рекомендований порядок контейнерного запуску
+     Наведені команди є інструкцією для середовища з доступним Engine, а не журналом виконаного Docker-розгортання. У тестовій копії .env.example створюють окремий .env з власним Base64-ключем, початковим логіном та паролем; API_PORT обирають вільним. Не монтують робочу БД. Команда docker compose -p monitoring-lab5-qa build збирає сервіси. Команда docker compose -p monitoring-lab5-qa up -d api запускає тільки API. Далі перевіряють docker compose -p monitoring-lab5-qa ps і logs api, готовність – реальним HTTP-входом, не лише станом running.
+     Після створення контексту та отримання токена оновлюють тестовий .env (IOT_TOKEN, IOT_DEVICE_ID, IOT_PROFILE_ID, IOT_ASSIGNMENT_ID) і виконують docker compose -p monitoring-lab5-qa up -d iot-client. Для підтвердження передачі перевіряють logs iot-client та GET /api/telemetry/ з чинним Bearer. Для перевірки персистентності можна виконати restart api і повторно прочитати запис. Видалення томів поточного користувача не є частиною процедури.
+     3.6.3 Фактичний альтернативний запуск
+     За недоступності Engine використано копії наявних збірок Monitoring.Api, Monitoring.IoT.Client і Monitoring.Data.Tests для net10.0. SDK .NET – 11.0.101; VSTest – 18.12.0. Нова SQLite-БД створена за окремим DatabasePath. Сервер запущено командою dotnet Monitoring.Api.dll у режимі Production, ApiListenAny=false і тестовим портом 5200. Для нього сформовано випадкові тестові облікові дані й 32-байтовий ключ.
+     Після доступу до API виконано послідовний HTTP-сценарій. IoT застосунок запущено як окремий dotnet Monitoring.IoT.Client.dll зі змінними середовища. Реальний порт 5200 та loopback відрізняються від контейнерної адресації api:8080; це налаштування лише для локального експерименту. Процеси завершувалися після перевірки, оригінальні конфігурації й робоча БД не змінювалися.
+3.7 Перевірка роботи серверної частини
+     3.7.1 Автентифікація та адміністрування
+     Перші 28 явних HTTP-запитів завершеного сценарію охоплювали вхід, адміністрування користувачів, заборону доступу, зміну ролі, активності й пароля. Далі окремо перевірено аудит та ліміт невдалих спроб входу. У таблицях наведено очікувані й фактичні HTTP-коди, а зазначені предметні результати додатково перевірено за JSON.
+Таблиця 3.6 – Основні підтверджені адміністративні сценарії
+Операція / маршрутОчікуваноФактичноPOST /api/auth/login (bootstrap)200200; токен отриманоGET /api/users/ без JWT401401PUT /api/users/{id}/role та /active для останнього адміністратора409409 в обох випадкахPOST /api/users/ (Inspector, Operator)201201, 201POST /api/users/ (дубль, хибна роль)409, 400409, 400GET /api/users/ як Inspector; GET /api/audit/ як Operator403403, 403Зміна ролі Operator → Inspector; запис readiness старим JWT200, 403200, 403Деактивація; старий JWT; реактивація; старий JWT200, 401, 200, 401200, 401, 200, 401POST /api/auth/change-password (хибний та правильний поточний пароль)401, 204401, 204Старий JWT і пароль; новий вхід401, 401, 200401, 401, 200П’ять невдалих входів; шостий401 × 5; 429401 × 5; 429     Зміна ролі відобразилася на запиті з чинним токеном; деактивований обліковий запис, а потім старий токен після реактивації відхилено. Зміна пароля зробила старий токен і пароль недійсними. Адміністратор отримав аудит з подіями AdministratorBootstrapped, UserCreated, UserRoleChanged, UserDeactivated, UserActivated, UserPasswordChanged, ReadinessAssessed, AdmissionDecided та DefectClosed.
+     3.7.2 Облік станції, готовність та допуск
+     Предметний сценарій виконувався в контексті створеної станції. Адміністратор створив станцію та тип компонента; Inspector встановив необхідну й фактичну кількість. Запит Operator на зміну компонента повернув 403, від’ємна кількість – 400. За відсутності огляду оцінка мала Unknown. Створення InProgress-огляду, додавання Passed-перевірки та завершення огляду змінили підстави для Ready.
+Таблиця 3.7 – Результати основного бізнес-сценарію
+ОпераціяОчікуваноФактичноPOST /api/stations/; POST /api/component-types/201, 201201, 201PUT /api/stations/{id}/components/{typeId}201201; 1/1POST /api/readiness/stations/{id} без огляду201 Unknown201 UnknownPOST /api/inspections/; POST /api/inspections/{id}/checks201, 204201, 204Дубль перевірки; завершення; нова перевірка після завершення409, 200, 409409, 200, 409Нова оцінка; POST /api/admission/201 Ready; 201 Approved201 Ready; 201GET /api/admission/stations/{id}/current200, isCurrent=true200, truePUT тієї самої кількості; читання допуску200; true200; trueЗменшення фактичної кількості до 0; читання допуску200; false200; falseНовий Approved зі старою оцінкою409409Нова оцінка при нестачі; рішення Rejected201 NotReady; 201201 NotReady; 201Відновлення комплектності; неблокувальний дефект200, 201200, 201Оцінка і причини неблокувального дефектуReady; OPEN_NONBLOCKING_DEFECT201 Ready; 200, код наявнийБлокувальний дефект; оцінювання201; NotReady201; 201 NotReadyЗакриття дефекту; повторне закриття; оцінка200; 409; Ready200; 409; 201 Ready     Ключовий результат – допуск і готовність не ототожнюються. Зміна комплектності робить попереднє рішення неактуальним за версією підстав; повтор того ж значення не анулює його. Нове Approved зі старою оцінкою відхилено; оцінка за дефіциту отримала NotReady. Після відновлення кількості та закриття блокувального дефекту знову отримано Ready. Це програмне оцінювання даних, не фізична сертифікація готовності.
+3.8 Інтеграція IoT-клієнта із сервером
+     Адміністратор створив пристрій POST /api/devices/, профіль POST /api/device-profiles/ та призначення POST /api/device-assignments/; усі три відповіді – 201. Профіль version=1, calibrationStatus=Unknown, capabilities порожній. Призначення пов’язало deviceId із stationId. У клієнт передано отримані deviceId, profileId, assignmentId та JWT оператора.
+     В експерименті встановлено ApiBaseUrl=http://127.0.0.1:5200/, IntervalSeconds=2, TimeoutSeconds=1, MaxAttempts=2, RetryDelaySeconds=1; TemperatureC=45, VoltageV=10, EnclosureOpen=true. Інші параметри завантажилися зі штатного JSON. Відправник виконав POST /api/telemetry/ зі сформованим GUID EventId, UTC-часом, ID та обробленими даними. Серверний журнал підтвердив HTTP 201 для нової події. У журналі клієнта отримано Self-test: True; Critical temperature; Critical voltage; Enclosure open і Telemetry accepted.
+     GET /api/telemetry/ підтвердив наявність події з відповідними deviceId, profileId, assignmentId, temperatureC=45, voltageV=10, enclosureOpen=true та selfTestPassed=true. Отже, повідомлення про приймання відповідає фактичному збереженню. Діагностичні ознаки не роблять SelfTestPassed=false, оскільки він вказує на наявність даних, а не на фізичну справність.
+     Рисунок А.2 ілюструє шлях нової події. Сервер після JWT та політики ReadinessWrite виконує валідацію і перевірку повтору за DeviceId та EventId у транзакції. Якщо ключ уже існує, ідентичний вміст повертає 200; змінений – 409. Для нової події перевіряються сутності, узгодженість ID та час спостереження, EF Core записує дані у SQLite й повертає 201. ReceivedAtUtc встановлює сервер. Телеметрія є можливим свідченням готовності, однак не визначає її статус безпосередньо.
+Таблиця 3.8 – Перевірка телеметрії
+СценарійОчікуваноФактичноПристрій, профіль, призначення201 × 3201 × 3Запуск програмного IoT-клієнтаTelemetry accepted.ОтриманоGET /api/telemetry/200; відповідність контексту й даних200; відповідність підтвердженоПовтор тієї самої події через POST200; той самий id200; той самий idІнше temperatureC з тим самим EventId409409POST без токена; POST як Inspector401, 403401, 403     Повтор і конфлікт виконано прямими HTTP-запитами із вмістом збереженої події. Це відрізняється від автоматичних повторів клієнта, що перевірено наявними тестами. Серверний алгоритм запобігає повторному створенню тієї ж події, але не забезпечує загальної гарантії доставки.
+3.9 Перевірка збереження стану й повторного запуску
+     У завершеному локальному сценарії API-процес зупинено після приймання телеметрії без зупинки клієнта. Клієнт зафіксував два тайм-аути в межах спроб однієї ітерації та Telemetry not delivered. API знову запущено з тим самим шляхом SQLite, ключем і bootstrap; клієнт продовжив цикл, у журналі з’явилося нове Telemetry accepted. Первинна спроба очікувала конкретне повідомлення Connection error:; фактично виникали тайм-аути, тому критерій уточнено за спостережуваним недоставленням після повторів. Повторний сценарій проведено з новою БД.
+Таблиця 3.9 – Перевірка локального перезапуску
+ПеревіркаОчікуваноФактичноAPI зупинено, клієнт продовжує роботуНедоставлення після повторівТайм-аути; Telemetry not delivered.API запущено з тією самою БДНове прийманняTelemetry accepted.GET /api/stations/{id}200; попередня станція200; ID збігаєтьсяGET /api/telemetry/200; попередня та нова подія200; обидві наявніGET /api/users/200; три користувачі, один Administrator200; умову виконаноПерезапуск IoT-клієнтаНова подія; старі залишаютьсяGET 200; множина EventId розширенаSQLite PRAGMA integrity_checkokok     З прямого читання SQLite після сценарію отримано п’ять записів __EFMigrationsHistory, 23 таблиці за sqlite_master (20 предметних, __EFMigrationsHistory, __EFMigrationsLock і sqlite_sequence), три рядки Telemetry й одного адміністратора. Відповідність кількості телеметричних записів API та БД і PRAGMA integrity_check підтверджені.
+Таблиця 3.10 – Зареєстровані міграції
+Ідентифікатор міграціїРезультат20261227173844_InitialSchemaНаявна в __EFMigrationsHistory20261227190000_AssignmentIntervalsНаявна в __EFMigrationsHistory20261227200000_TelemetryProvenanceНаявна в __EFMigrationsHistory20261228030000_UserAuthenticationVersionНаявна в __EFMigrationsHistory20261228040000_ReadinessEvidenceНаявна в __EFMigrationsHistory     Фактично перевірено збереження стану файла SQLite між перезапусками локального API, включно з відсутністю дублювання bootstrap. Це не є експериментом із Docker named volume. Нова подія після перезапуску клієнта підтверджує генерацію нових EventId; не встановлено гарантії відновлення невідправлених історичних вимірювань.
+3.10 Результати тестування та аналіз стабільності
+     3.10.1 Автоматизовані набори
+     У ЛБ №5 виконано новий запуск усієї наявної збірки Monitoring.Data.Tests.dll без фільтра через dotnet vstest; TRX створено в окремій директорії. Результат – 106 виконаних, 106 успішних, 0 невдалих, 0 пропущених. Це фактичний новий запуск, а не перенесення попередніх результатів. Випробування на локальних копіях збірок не використовувало Docker. VSTest повідомив про VSTEST_ARTIFACTS_DIRECTORY, який не був заданий; це не перешкодило створенню TRX.
+Таблиця 3.11 – Результати за тестовими класами
+НабірВиконаноУспішноНевдалоПропущеноAssignmentIntervalTests131300AuthenticationRulesTests7700AuthenticationVersionMigrationTests1100DemoGeneratorTests5500DeploymentConfigurationTests6600InspectionValidatorTests8800IoTClientTests171700MigrationTests2200ModelSmokeTests1100ReadinessWorkflowTests171700TelemetryIngestionTests9900TelemetryProvenanceTests202000Разом10610600     DeploymentConfigurationTests перевіряє заміну налаштувань через overrides, зокрема адресу api:8080, ID, демонстраційне значення, чотири недійсні перевизначення і nullable-значення null. Це засвідчує програмний механізм конфігурації, але не DNS-доступність у Docker. IoTClientTests перевіряє обробку, створення подій, тимчасові та нетимчасові відповіді, тайм-аути, повторення незмінної події та скасування.
+     ReadinessWorkflowTests перевіряє готовність і допуск; AuthenticationRulesTests – автентифікацію та рольові обмеження. AssignmentIntervalTests, TelemetryIngestionTests і TelemetryProvenanceTests перевіряють часові межі, узгодженість контексту, незмінність історії та ідемпотентність. DemoGeneratorTests перевіряє ізольоване створення демонстраційної БД. MigrationTests, AuthenticationVersionMigrationTests і ModelSmokeTests перевіряють схему та міграційні зміни.
+     3.10.2 Підсумок експерименту
+     Деталізований протокол наведено в таблиці В.1. Завершений сценарій містив 78 явно облікованих HTTP-запитів, для кожного перевірено очікуваний код, а за потреби зміст JSON. Окремо виконано чотири процесні спостереження – приймання клієнтом, недоставлення під час зупинки сервера, відновлення після його запуску та приймання після перезапуску клієнта – і одну безпосередню SQL-перевірку. Службові запити опитування готовності й внутрішні HTTP-спроби IoT-клієнта до числа 78 не включено. Всі 78 явних запитів та п’ять додаткових перевірок завершилися за уточненими критеріями.
+Таблиця 3.12 – Розмежування підтверджених результатів
+Вид перевіркиРезультат / межаСтатичний аналіз2 Dockerfile, Compose, .dockerignore, .env.example прочитані.Compose configКод 0; структура та два сервіси.Збірка образів, запуск контейнерівНе виконано через permission denied Docker Engine.Локальний APIЗапуск Production; 78 явних HTTP-запитів.Локальний клієнт4 спостереження: передавання, відмова, відновлення, нова подія.Локальна SQLite5 міграцій, 23 таблиці, 3 події, 1 Administrator; integrity_check=ok.Автоматизовані методи106 успішних, 0 невдалих, 0 пропущених.Контейнерна персистентність, ресурси, здоров’яНе перевірено.Навантаження та тривала роботаНе досліджувалися.     Сценарій підтверджує функціональну працездатність локальних процесів і відновлення передачі після короткої недоступності API. Короткий експеримент не доводить промислової надійності. Повтори не гарантують доставлення усіх подій, API не має healthcheck, а перезапуск контейнера залежить від Engine і політики Docker.
+3.11 Обмеження розгортання
+     Навчальна конфігурація використовує HTTP без TLS у локальному середовищі; секрети передаються через змінні середовища. Не реалізовані централізоване сховище секретів, автоматична ротація токенів, резервне копіювання, шифрування БД, розподілене сховище, масштабування, моніторинг доступності або автоматичне відновлення невідправлених подій. Не встановлено ресурсних лімітів і перевірки здоров’я.
+     SQLite є файловим рушієм; API потребує прав на запис у /data, а переміщення DatabasePath за межі змонтованого тому може втратити перевагу персистентного тому. Контейнерна перевірка прав, мережі, перезапуску, збереження тому та образів залишилася відкритою. Відомий необроблений InvalidDataException клієнта не виправлявся. Фізичний контроль станцій відсутній; звіт охоплює програмну симуляцію.
+4 ВИСНОВКИ
+     Досліджено конфігурацію розгортання MonitoringStation: два багатостадійні Dockerfile, Docker Compose, внутрішню мережу, публікацію API, іменований том SQLite, JWT та параметри програмного IoT-клієнта. Побудовано схему контейнерної архітектури і наскрізної взаємодії.
+     Перевірка Compose завершилася з кодом 0, але через відмову доступу до Docker Engine не виконано збірку образів і запуск контейнерів. Альтернативний локальний експеримент підтвердив роботу сервера, адміністрування, оцінювання Ready, Unknown і NotReady, актуальність допуску, передавання телеметрії, обмежені повтори, відновлення після запуску API та персистентність SQLite. Виконано 106 автоматизованих тестів без невдалих результатів і 78 явних HTTP-запитів у наскрізному сценарії. Твердження про контейнерну експлуатацію залишаються конфігураційними до фактичної перевірки в Docker.
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+     1. Лещинський В. О., Лещинська І. О., Сокорчук І. П. Методичні вказівки до лабораторних робіт з дисципліни «Аналіз та рефакторинг коду програмного забезпечення». ХНУРЕ, 2024.
+     2. Методичні вказівки до лабораторних робіт з дисципліни «Аналіз та рефакторинг коду програмного забезпечення». Завдання лабораторної роботи №5.
+     3. Docker Docs. Multi-stage builds. URL: https://docs.docker.com/build/building/multi-stage/ (дата звернення: 28.12.2026).
+     4. Docker Docs. Control startup and shutdown order in Compose. URL: https://docs.docker.com/compose/how-tos/startup-order/ (дата звернення: 28.12.2026).
+     5. Microsoft Learn. Applying Migrations – EF Core. URL: https://learn.microsoft.com/ef/core/managing-schemas/migrations/applying (дата звернення: 28.12.2026).
+     6. MonitoringStation. Вихідний код, файли конфігурації розгортання та автоматизовані тести навчального проєкту.
+ДОДАТОК А
+СХЕМИ РОЗГОРТАННЯ ТА ВЗАЄМОДІЇ
+     На рисунках А.1 та А.2 наведено конфігураційну модель розгортання і шлях телеметрії.
+
+Рисунок А.1 – Модель розгортання MonitoringStation
+     Схема відображає визначені в compose.yaml сервіси, порт, мережу та том, а не фактично запущені контейнери.
+
+Рисунок А.2 – Наскрізна взаємодія IoT-клієнта та API
+     Для успішної нової події EF Core зберігає рядок у SQLite; повтор та відмови мають окремі гілки обробки.
+ДОДАТОК Б
+КОНФІГУРАЦІЙНІ ТА ПРОГРАМНІ ФРАГМЕНТИ
+     Фрагменти наведено з оригінальною нумерацією рядків; конфіденційні значення не розкриваються. У Compose використано посилання на змінні, а не фактичні секрети.
+Лістинг Б.1 – Dockerfile серверної частини
+Файл: src/Monitoring.Api/Dockerfile, рядки 1–18.
+   1  FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+   2  WORKDIR /src
+   3  COPY src/Monitoring.Data/Monitoring.Data.csproj src/Monitoring.Data/
+   4  COPY src/Monitoring.Api/Monitoring.Api.csproj src/Monitoring.Api/
+   5  RUN dotnet restore src/Monitoring.Api/Monitoring.Api.csproj
+   6  COPY src/Monitoring.Data/ src/Monitoring.Data/
+   7  COPY src/Monitoring.Api/ src/Monitoring.Api/
+   8  RUN dotnet publish src/Monitoring.Api/Monitoring.Api.csproj -c Release -o 
+      /out --no-restore
+   9  
+  10  FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+  11  WORKDIR /app
+  12  USER root
+  13  RUN mkdir -p /data && chown ${APP_UID}:${APP_UID} /data
+  14  COPY --from=build /out/ ./
+  15  USER ${APP_UID}
+  16  ENV ApiListenAny=true ApiPort=8080 DatabasePath=/data/monitoring.db
+  17  EXPOSE 8080
+  18  ENTRYPOINT ["dotnet", "Monitoring.Api.dll"]
+      Збірка, runtime, користувач та шлях до SQLite визначені окремими стадіями.
+Лістинг Б.2 – Dockerfile програмного IoT-клієнта
+Файл: src/Monitoring.IoT.Client/Dockerfile, рядки 1–12.
+   1  FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+   2  WORKDIR /src
+   3  COPY src/Monitoring.IoT.Client/Monitoring.IoT.Client.csproj 
+      src/Monitoring.IoT.Client/
+   4  RUN dotnet restore src/Monitoring.IoT.Client/Monitoring.IoT.Client.csproj
+   5  COPY src/Monitoring.IoT.Client/ src/Monitoring.IoT.Client/
+   6  RUN dotnet publish src/Monitoring.IoT.Client/Monitoring.IoT.Client.csproj -c
+       Release -o /out --no-restore
+   7  
+   8  FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
+   9  WORKDIR /app
+  10  COPY --from=build /out/ ./
+  11  USER ${APP_UID}
+  12  ENTRYPOINT ["dotnet", "Monitoring.IoT.Client.dll"]
+      Окремий runtime без публікації портів.
+Лістинг Б.3 – Compose: сервіс API
+Файл: compose.yaml, рядки 1–20.
+   1  services:
+   2    api:
+   3      build:
+   4        context: .
+   5        dockerfile: src/Monitoring.Api/Dockerfile
+   6      ports:
+   7        - "127.0.0.1:${API_PORT:-5187}:8080"
+   8      environment:
+   9        ASPNETCORE_ENVIRONMENT: Production
+  10        ApiListenAny: "true"
+  11        ApiPort: "8080"
+  12        DatabasePath: ${DATABASE_PATH:-/data/monitoring.db}
+  13        Jwt__SigningKey: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY}
+  14        Jwt__Issuer: ${JWT_ISSUER:-Monitoring.Api}
+  15        Jwt__Audience: ${JWT_AUDIENCE:-Monitoring.Client}
+  16        Bootstrap__Login: ${BOOTSTRAP_LOGIN:?Set BOOTSTRAP_LOGIN}
+  17        Bootstrap__Password: ${BOOTSTRAP_PASSWORD:?Set BOOTSTRAP_PASSWORD}
+  18      volumes:
+  19        - monitoring-data:/data
+  20      restart: unless-stopped
+      Порт, параметри ініціалізації, том та політика перезапуску.
+Лістинг Б.4 – Compose: сервіс IoT-клієнта і том
+Файл: compose.yaml, рядки 22–49.
+  22    iot-client:
+  23      build:
+  24        context: .
+  25        dockerfile: src/Monitoring.IoT.Client/Dockerfile
+  26      environment:
+  27        MONITORING_IOT_TOKEN: ${IOT_TOKEN:-}
+  28        IOT__ApiBaseUrl: ${IOT_API_URL:-http://api:8080/}
+  29        IOT__DeviceId: ${IOT_DEVICE_ID:-1}
+  30        IOT__ProfileId: ${IOT_PROFILE_ID:-1}
+  31        IOT__AssignmentId: ${IOT_ASSIGNMENT_ID:-1}
+  32        IOT__IntervalSeconds: ${IOT_INTERVAL_SECONDS:-10}
+  33        IOT__TimeoutSeconds: ${IOT_TIMEOUT_SECONDS:-5}
+  34        IOT__MaxAttempts: ${IOT_MAX_ATTEMPTS:-3}
+  35        IOT__RetryDelaySeconds: ${IOT_RETRY_DELAY_SECONDS:-2}
+  36        IOT__WindowSize: ${IOT_WINDOW_SIZE:-5}
+  37        IOT__TemperatureC: ${IOT_TEMPERATURE_C:-25}
+  38        IOT__VoltageV: ${IOT_VOLTAGE_V:-12}
+  39        IOT__EnclosureOpen: ${IOT_ENCLOSURE_OPEN:-false}
+  40        IOT__TemperatureHigh: ${IOT_TEMPERATURE_HIGH:-35}
+  41        IOT__TemperatureCritical: ${IOT_TEMPERATURE_CRITICAL:-45}
+  42        IOT__VoltageLow: ${IOT_VOLTAGE_LOW:-11}
+  43        IOT__VoltageCritical: ${IOT_VOLTAGE_CRITICAL:-10}
+  44      depends_on:
+  45        - api
+  46      restart: unless-stopped
+  47  
+  48  volumes:
+  49    monitoring-data:
+      Мережева адреса api:8080, контекст та параметри передавання.
+Лістинг Б.5 – Конфігурація SQLite та міграція
+Файл: src/Monitoring.Api/Configuration/DatabaseConfiguration.cs, рядки 20–50.
+  20          var databasePath = builder.Configuration["DatabasePath"]
+  21              ?? Path.Combine(root, "data", "monitoring.db");
+  22  
+  23          Directory.CreateDirectory(
+  24              Path.GetDirectoryName(
+  25                  Path.GetFullPath(databasePath)
+  26              )!
+  27          );
+  28  
+  29          var connectionString = new SqliteConnectionStringBuilder
+  30          {
+  31              DataSource = databasePath,
+  32              ForeignKeys = true
+  33          }.ToString();
+  34  
+  35          builder.Services.AddDbContext<MonitoringDbContext>(
+  36              options => options.UseSqlite(connectionString)
+  37          );
+  38      }
+  39  
+  40      public static async Task InitializeDatabaseAsync(
+  41          this WebApplication app
+  42      )
+  43      {
+  44          await using var scope = app.Services.CreateAsyncScope();
+  45  
+  46          var db = scope.ServiceProvider
+  47              .GetRequiredService<MonitoringDbContext>();
+  48  
+  49          await db.Database.MigrateAsync();
+  50      }
+      Створення каталогу, підключення SQLite, зовнішні ключі й MigrateAsync.
+Лістинг Б.6 – Початкова ініціалізація адміністратора
+Файл: src/Monitoring.Api/Features/Auth/AdminBootstrap.cs, рядки 12–35.
+  12          var db = 
+      scope.ServiceProvider.GetRequiredService<MonitoringDbContext>();
+  13          await using var transaction = await 
+      db.Database.BeginTransactionAsync();
+  14  
+  15          if (await db.Users.AnyAsync(user => user.Role == 
+      AuthRoles.Administrator))
+  16          {
+  17              if (!await db.Users.AnyAsync(user => user.Role == 
+      AuthRoles.Administrator && user.Active))
+  18              {
+  19                  throw new InvalidOperationException("No active 
+      administrator. Existing credentials were not changed.");
+  20              }
+  21  
+  22              return;
+  23          }
+  24  
+  25          var login = app.Configuration["Bootstrap:Login"]?.Trim();
+  26          var password = app.Configuration["Bootstrap:Password"];
+  27  
+  28          if (string.IsNullOrWhiteSpace(login) || login.Length > 120 ||
+  29              !AuthValidator.ValidPassword(password) || password is null)
+  30          {
+  31              throw new InvalidOperationException("Initial administrator 
+      credentials are required in configuration.");
+  32          }
+  33  
+  34          if (await db.Users.AnyAsync(user => user.Login == login))
+  35          {
+      Активний адміністратор перевіряється перед створенням нового; наявні облікові дані не змінюються.
+Лістинг Б.7 – Порядок початкового запуску
+Файл: src/Monitoring.Api/Program.cs, рядки 65–68.
+  65  await app.InitializeDatabaseAsync();
+  66  await app.InitializeAdministratorAsync();
+  67  
+  68  await app.RunAsync();
+      Міграції та bootstrap передують RunAsync.
+Лістинг Б.8 – Контроль JWT і ролей
+Файл: src/Monitoring.Api/Configuration/AuthenticationConfiguration.cs, рядки 22–37.
+  22                  options.MapInboundClaims = false;
+  23                  options.TokenValidationParameters = new 
+      TokenValidationParameters
+  24                  {
+  25                      ValidateIssuerSigningKey = true,
+  26                      IssuerSigningKey = settings.Key,
+  27                      ValidateIssuer = true,
+  28                      ValidIssuer = settings.Issuer,
+  29                      ValidateAudience = true,
+  30                      ValidAudience = settings.Audience,
+  31                      ValidateLifetime = true,
+  32                      RequireExpirationTime = true,
+  33                      RequireSignedTokens = true,
+  34                      ClockSkew = TimeSpan.Zero,
+  35                      ValidAlgorithms = [SecurityAlgorithms.HmacSha256]
+  36                  };
+  37  
+      Перевіряється підпис, issuer, audience та строк дії токена.
+Лістинг Б.9 – Повтор телеметричної події
+Файл: src/Monitoring.Api/Features/Telemetry/TelemetryWriteHandler.cs, рядки 21–39.
+  21          {
+  22              var connection = 
+      (SqliteConnection)db.Database.GetDbConnection();
+  23              using var transaction = connection.BeginTransaction(deferred: 
+      false);
+  24              await db.Database.UseTransactionAsync(transaction);
+  25              var eventId = request.EventId!.Trim();
+  26              var existing = await 
+      db.Telemetry.AsNoTracking().SingleOrDefaultAsync(
+  27                  item => item.DeviceId == request.DeviceId && item.EventId ==
+       eventId
+  28              );
+  29  
+  30              if (existing is not null)
+  31              {
+  32                  if (!Matches(existing, request))
+  33                  {
+  34                      return Results.Problem(statusCode: 409, title: "Event ID
+       already identifies different telemetry");
+  35                  }
+  36  
+  37                  await transaction.CommitAsync();
+  38                  return 
+      Results.Ok(TelemetryMapper.Projection.Compile()(existing));
+  39              }
+      Ідентична подія повертає 200, змінена – 409; новий рядок не створюється.
+Лістинг Б.10 – Запис телеметрії
+Файл: src/Monitoring.Api/Features/Telemetry/TelemetryWriteHandler.cs, рядки 62–80.
+  62              var telemetry = new Monitoring.Data.Telemetry
+  63              {
+  64                  AssignmentId = request.AssignmentId,
+  65                  DeviceId = request.DeviceId,
+  66                  ProfileId = request.ProfileId,
+  67                  EventId = eventId,
+  68                  ObservedAtUtc = observedAt,
+  69                  ReceivedAtUtc = now,
+  70                  TemperatureC = request.TemperatureC,
+  71                  VoltageV = request.VoltageV,
+  72                  EnclosureOpen = request.EnclosureOpen,
+  73                  SelfTestPassed = request.SelfTestPassed,
+  74                  QualityCode = request.QualityCode!.Trim(),
+  75                  QualityNote = request.QualityNote
+  76              };
+  77              db.Telemetry.Add(telemetry);
+  78              await db.SaveChangesAsync();
+  79              await transaction.CommitAsync();
+  80              return Results.Created($"/api/telemetry/{telemetry.Id}", 
+      TelemetryMapper.Projection.Compile()(telemetry));
+      EF Core додає рядок у транзакції та повертає 201.
+Лістинг Б.11 – Передавання події
+Файл: src/Monitoring.IoT.Client/TelemetrySender.cs, рядки 9–30.
+   9      public async Task<bool> SendAsync(TelemetryEvent telemetry, 
+      CancellationToken cancellationToken)
+  10      {
+  11          for (var attempt = 1; attempt <= settings.MaxAttempts; attempt++)
+  12          {
+  13              try
+  14              {
+  15                  using var request = new HttpRequestMessage(HttpMethod.Post, 
+      new Uri(new Uri(settings.ApiBaseUrl), "api/telemetry/"));
+  16                  request.Headers.Authorization = new 
+      AuthenticationHeaderValue("Bearer", token);
+  17                  request.Content = JsonContent.Create(telemetry);
+  18                  using var response = await client.SendAsync(request, 
+      cancellationToken);
+  19                  if (response.IsSuccessStatusCode)
+  20                  {
+  21                      return true;
+  22                  }
+  23  
+  24                  var transient = response.StatusCode is 
+      HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+  25                      (int)response.StatusCode >= 500;
+  26                  Console.WriteLine($"Telemetry rejected: HTTP 
+      {(int)response.StatusCode}.");
+  27                  if (!transient)
+  28                  {
+  29                      return false;
+  30                  }
+      Кожна спроба формує POST з тим самим об’єктом події, JWT і JSON.
+ДОДАТОК В
+ДЕТАЛІЗОВАНИЙ ПРОТОКОЛ HTTP-ПЕРЕВІРОК
+     У таблиці В.1 наведено всі 78 явно облікованих запитів завершеного локального сценарію у порядку виконання. Окремі критерії JSON, контекст та результати процесних і SQL-перевірок роз’яснено в підрозділах 3.7–3.10. «Так» означає збіг коду та відповідного критерію, якщо він був передбачений сценарієм; це не 78 незалежних тестових методів.
+Таблиця В.1 – Протокол функціональних HTTP-перевірок
+№СценарійОчік.Факт.Збіг1Вхід початкового адміністратора200200Так2Читання користувачів200200Так3Анонімний доступ до користувачів401401Так4Зміна ролі останнього адміністратора409409Так5Деактивація останнього адміністратора409409Так6Створення Inspector201201Так7Створення Operator201201Так8Дублікат логіна409409Так9Недопустима роль400400Так10Вхід Inspector200200Так11Вхід Operator200200Так12Заборона читання користувачів для Inspector403403Так13Заборона аудиту для Operator403403Так14Аудит для Administrator200200Так15Зміна ролі Operator на Inspector200200Так16Стара авторизація після зміни ролі: запис оцінки403403Так17Повернення ролі Operator200200Так18Некоректне тіло зміни активності400400Так19Деактивація Operator200200Так20Запит із токеном неактивного користувача401401Так21Реактивація Operator200200Так22Старий токен після реактивації401401Так23Повторний вхід Operator200200Так24Хибний поточний пароль401401Так25Зміна пароля204204Так26Старий токен після зміни пароля401401Так27Вхід зі старим паролем401401Так28Вхід з новим паролем200200Так29Створення станції201201Так30Створення типу компонента201201Так31Заборона зміни компонента для Operator403403Так32Від’ємна кількість400400Так33Встановлення компонента 1/1201201Так34Unknown без огляду201201Так35Створення огляду201201Так36Додавання перевірки Passed204204Так37Дублювання перевірки409409Так38Завершення огляду200200Так39Перевірка після завершення409409Так40Оцінка Ready201201Так41Рішення Approved201201Так42Чинний допуск200200Так43Незмінена кількість200200Так44Збереження чинності допуску200200Так45Дефіцит компонента200200Так46Неактуальність допуску200200Так47Відмова Approved зі старою оцінкою409409Так48Оцінка NotReady201201Так49Рішення Rejected201201Так50Відновлення комплектності200200Так51Створення неблокувального дефекту201201Так52Ready при неблокувальному дефекті201201Так53Причина неблокувального дефекту200200Так54Створення блокувального дефекту201201Так55NotReady при блокувальному дефекті201201Так56Закриття блокувального дефекту200200Так57Повторне закриття409409Так58Ready після закриття201201Так59Наявність очікуваних подій аудиту200200Так60Хибний вхід 1401401Так61Хибний вхід 2401401Так62Хибний вхід 3401401Так63Хибний вхід 4401401Так64Хибний вхід 5401401Так65Ліміт спроб входу429429Так66Створення пристрою201201Так67Створення профілю201201Так68Створення призначення201201Так69Читання події IoT200200Так70Ідентичний повтор події200200Так71Зміна події з тим самим EventId409409Так72Телеметрія без JWT401401Так73Телеметрія з роллю Inspector403403Так74Станція після перезапуску API200200Так75Телеметрія після перезапуску API200200Так76Користувачі після перезапуску API200200Так77Телеметрія до перезапуску клієнта200200Так78Нова подія після перезапуску клієнта200200Так     
+2
+     

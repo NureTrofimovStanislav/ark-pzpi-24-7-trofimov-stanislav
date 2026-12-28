@@ -1,0 +1,46 @@
+# .NET build artifacts
+**/bin/
+**/obj/
+**/.vs/
+**/TestResults/
+**/artifacts/
+
+# IDE and editor
+*.user
+*.suo
+*.rsuser
+.vscode/
+
+# Python
+**/__pycache__/
+*.py[cod]
+
+# Databases and backups
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.bak
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+**/secrets.json
+**/appsettings.Local.json
+**/appsettings.Development.local.json
+
+# Temporary project data
+**/migration-check/
+**/demo-data/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+
+# OS files
+.DS_Store
+Thumbs.db

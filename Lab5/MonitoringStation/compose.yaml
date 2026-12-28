@@ -1,0 +1,49 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: src/Monitoring.Api/Dockerfile
+    ports:
+      - "127.0.0.1:${API_PORT:-5187}:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ApiListenAny: "true"
+      ApiPort: "8080"
+      DatabasePath: ${DATABASE_PATH:-/data/monitoring.db}
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY}
+      Jwt__Issuer: ${JWT_ISSUER:-Monitoring.Api}
+      Jwt__Audience: ${JWT_AUDIENCE:-Monitoring.Client}
+      Bootstrap__Login: ${BOOTSTRAP_LOGIN:?Set BOOTSTRAP_LOGIN}
+      Bootstrap__Password: ${BOOTSTRAP_PASSWORD:?Set BOOTSTRAP_PASSWORD}
+    volumes:
+      - monitoring-data:/data
+    restart: unless-stopped
+
+  iot-client:
+    build:
+      context: .
+      dockerfile: src/Monitoring.IoT.Client/Dockerfile
+    environment:
+      MONITORING_IOT_TOKEN: ${IOT_TOKEN:-}
+      IOT__ApiBaseUrl: ${IOT_API_URL:-http://api:8080/}
+      IOT__DeviceId: ${IOT_DEVICE_ID:-1}
+      IOT__ProfileId: ${IOT_PROFILE_ID:-1}
+      IOT__AssignmentId: ${IOT_ASSIGNMENT_ID:-1}
+      IOT__IntervalSeconds: ${IOT_INTERVAL_SECONDS:-10}
+      IOT__TimeoutSeconds: ${IOT_TIMEOUT_SECONDS:-5}
+      IOT__MaxAttempts: ${IOT_MAX_ATTEMPTS:-3}
+      IOT__RetryDelaySeconds: ${IOT_RETRY_DELAY_SECONDS:-2}
+      IOT__WindowSize: ${IOT_WINDOW_SIZE:-5}
+      IOT__TemperatureC: ${IOT_TEMPERATURE_C:-25}
+      IOT__VoltageV: ${IOT_VOLTAGE_V:-12}
+      IOT__EnclosureOpen: ${IOT_ENCLOSURE_OPEN:-false}
+      IOT__TemperatureHigh: ${IOT_TEMPERATURE_HIGH:-35}
+      IOT__TemperatureCritical: ${IOT_TEMPERATURE_CRITICAL:-45}
+      IOT__VoltageLow: ${IOT_VOLTAGE_LOW:-11}
+      IOT__VoltageCritical: ${IOT_VOLTAGE_CRITICAL:-10}
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  monitoring-data:
